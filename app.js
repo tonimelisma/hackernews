@@ -8,6 +8,8 @@ const logger = require("morgan");
 
 const apiRouter = require("./routes/api");
 const middleware = require("./util/middleware");
+const { getDb } = require("./services/database");
+const { requestStats, requestTiming } = require("./util/metrics");
 
 const app = express();
 
@@ -22,6 +24,15 @@ app.use(helmet({
     },
   },
 }));
+// HEALTH: the process answers and its database connection is open. No statement runs, so the
+// check costs no disk read however busy the disk is. Before the request log: it is called
+// every 30 s and would be most of the log.
+app.get("/healthz", (req, res) => {
+  const open = getDb().open;
+  res.set("Cache-Control", "no-store");
+  res.status(open ? 200 : 503).json({ status: open ? "ok" : "database closed" });
+});
+
 if (!["test", "ci"].includes(process.env.NODE_ENV)) {
   app.use(logger(process.env.NODE_ENV === "production" ? "combined" : "dev"));
 }
@@ -51,6 +62,7 @@ app.use(express.static(buildPath, {
 }));
 
 // ROUTES
+app.use("/api", requestTiming(requestStats));
 app.use("/api/v1", apiRouter);
 
 // ERRORS

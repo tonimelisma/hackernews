@@ -83,7 +83,7 @@ Both stages use `node:24-alpine` pinned by digest (Dependabot proposes digest/mi
 
 ```
 hackernews/
-├── app.js                          # Express app (middleware, routes, static)
+├── app.js                          # Express app (/healthz, middleware, routes, static)
 ├── bin/www                         # HTTP server bootstrap + SECRET validation + worker init
 ├── worker.js                       # Background sync worker (syncOnce, 15m loop)
 ├── package.json                    # Backend dependencies + scripts
@@ -101,12 +101,15 @@ hackernews/
 │
 ├── migrations/
 │   ├── 001-initial-schema.js       # Initial tables: stories, users, hidden + indexes
-│   ├── 002-analyze-statistics.js   # ANALYZE — query-planner stats for per-timespan index choice
-│   └── 003-local-passwords.js      # users.password_hash, token_version, created_at
+│   ├── 002-analyze-statistics.js   # ANALYZE — query-planner stats shipped with the schema
+│   ├── 003-local-passwords.js      # users.password_hash, token_version, created_at
+│   └── 004-story-time-score-index.js # one (time, score, updated) index for time windows and staleness
 │
 ├── util/
 │   ├── config.js                   # dotenv config (limitResults)
 │   ├── dbLogger.js                 # Per-request DB operation & cache analytics logging
+│   ├── metrics.js                  # Per-minute [resources] and [http] lines, request timing middleware
+│   ├── slowQueries.js              # [slow-query] lines: statements over 200 ms with their plan
 │   └── middleware.js               # unknownEndpoint (404) + errorHandler (500)
 │
 ├── hackernews-frontend/            # React Vite project
@@ -161,7 +164,7 @@ hackernews/
 ### Story Fetch (Frontend → Backend → SQLite)
 1. Frontend waits for `GET /api/v1/me` to settle, then calls `GET /api/v1/stories?timespan=Day`
 2. `routes/api.js` parses timespan, limit, skip
-3. `storyService.getStories()` runs SQL against SQLite with forced `INDEXED BY` hints (see [design/database.md](design/database.md))
+3. `storyService.getStories()` runs SQL against SQLite with forced `INDEXED BY` hints: Day–Month pick the page from the `(time, score, updated)` index and read only its rows (see [design/database.md](design/database.md))
 4. SQL query handles everything in one step: time filter + hidden exclusion + score sort + pagination
 5. If authenticated, hidden story IDs are excluded via `WHERE id NOT IN (...)` in the SQL query
 6. Response: JSON array of stories
@@ -172,8 +175,8 @@ hackernews/
    - Fetch ~1200 unique story IDs from HN API (`newstories` + `topstories` + `beststories`)
    - Check which IDs are missing from SQLite via `checkStoryExists()`
    - Add missing stories via `INSERT OR REPLACE`
-   - Update scores for stale stories, tiered by age: 1h/6h/48h, batch limit 500
-   - Run `ANALYZE` to refresh query-planner statistics (keeps per-timespan index choice correct as the table grows; see [design/database.md](design/database.md))
+   - Update scores for stale stories, tiered by age: 1h/6h/48h, batch limit 500; the staleness query reads only the `(time, score, updated)` index, and a story that came back unchanged only gets its `updated` time moved
+   - Log one `[job]` line with what it did and what it cost (see [Observability](#observability))
 3. All writes happen in SQLite transactions for performance
 4. Graceful shutdown: SIGTERM/SIGINT clear worker interval, close server and DB
 
@@ -194,6 +197,23 @@ Express serves the Vite build output from `hackernews-frontend/build/` with a tw
 Each `/login` response includes `X-Login-Request-Id` for browser-to-server log correlation. Login outcomes are logged as `[login] requestId=… outcome=…` lines, intentionally omitting passwords, tokens, and usernames.
 
 Why accounts are local rather than Hacker News logins: [ADR 0003](adr/0003-local-password-accounts.md).
+
+## Observability
+
+Everything is in the logs, on by default, at most a few lines a minute:
+
+| Line | When | What it says |
+|------|------|--------------|
+| `[db] opened size=…MB pages=… freePages=… pageSize=… cache=16MiB` | once, at start | database size and free pages, the page cache |
+| `Migration <name> applied in N ms` | each migration applied | how long the start was held up |
+| `[resources] window=60s fsRead=…KB fsWrite=…KB cpuUser=…ms cpuSys=…ms majorFaults=… slowQueries=… rss=…MB(±…) heap=… external=… total: …` | every minute (`bin/www`) | what the process cost the machine that minute. `fsRead` counts bytes the kernel had to fetch from storage for this process, including page faults; `majorFaults` separates reads caused by memory pressure (re-reading the binary, swap-ins) from file reads |
+| `[http] window=60s requests=… p50=… p95=… max=… routes: GET /api/v1/stories n=… p50=… max=…; …` | each minute with `/api` traffic | response times; unmatched paths share one `404` entry |
+| `[job] sync ids=… missing=… added=… stale=month:…,week:…,day:… fetched=… changed=… unchanged=… rowsRead=… rowsWritten=… ms=… fsRead=…KB fsWrite=…KB cpu=…ms` | each worker cycle | what the cycle did and cost |
+| `[slow-query] ms=… rows=… sql="…" plan="…" [suppressed=N]` | a statement over 200 ms | the statement and its `EXPLAIN QUERY PLAN`; each SQL at most once a minute, five lines a minute |
+
+Every statement on the production connection is timed by `util/slowQueries.js`, which wraps
+`db.prepare` in `services/database.js` (`run`, `get`, `all`). `/healthz` is not logged by `morgan`,
+so a 30 s health check does not fill the log.
 
 ## Environment Variables
 
@@ -225,12 +245,16 @@ The frontend uses relative URLs (`/api/v1/`) for all API calls. In development, 
   databases for tests, and `clearDatabase()` in `tests/setup.js` empties every table between
   tests. `initSchema()` is `runMigrations()`.
 - **One query per story page**: `getStories()` filters by time, excludes hidden IDs, sorts by score
-  and paginates in one statement, with a forced index per timespan
-  ([ADR 0005](adr/0005-query-planner-statistics-and-index-hints.md)). There is no client-side
-  sorting or cache.
+  and paginates in one statement, with a forced index per timespan; Day–Month choose the page's
+  ids from the `(time, score, updated)` index and read only those rows
+  ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). There is no client-side sorting or
+  cache.
 - **Worker**: `worker.js` exports `syncOnce()` (one cycle) and runs `main()` only as a script;
-  `bin/www` runs it at start and every 15 minutes. A cycle fetches about 1200 unique IDs, updates
-  at most 500 stale stories per tier, and ends with `ANALYZE`.
+  `bin/www` runs it at start and every 15 minutes. A cycle fetches about 1200 unique IDs and
+  updates at most 500 stale stories per tier. Nothing runs `ANALYZE` or `VACUUM` on a timer
+  ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)).
+- **Health**: `GET /healthz` checks that the database connection is open and runs no statement;
+  it is outside `/api` and the request log.
 - **Input validation**: `/stories` maps unknown timespans to All; `/login` accepts only
   `{ username, password }` passing `auth.isValidUsername()` and a 1–1024 character password;
   `/hidden` takes a non-negative integer.
@@ -249,8 +273,9 @@ The frontend uses relative URLs (`/api/v1/`) for all API calls. In development, 
 - **Static files**: `index.html` with `Cache-Control: no-cache`; hashed `/assets/*` with
   `max-age=1y, immutable`.
 - **Logging**: `console.error` for errors, `console.log` for operational lines; per-request
-  `[db]` lines and `[db-query]` lines from `util/dbLogger.js`; `[login] requestId=… outcome=…`
-  lines without usernames, passwords or tokens. `tests/setup.js` silences the console in tests.
+  `[db]` lines from `util/dbLogger.js`; `[login] requestId=… outcome=…` lines without usernames,
+  passwords or tokens; the observability lines below. `tests/setup.js` silences the console in
+  tests.
 - **Release** ([ADR 0002](adr/0002-signed-image-release-at-arms-length.md)): the repository knows
   nothing about any host. The signing identity is `ci.yml` on `refs/heads/main`; changing the
   workflow path or the branch name is coordinated with every host that verifies it.

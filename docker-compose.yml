@@ -23,10 +23,10 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/v1/stories?timespan=Day&limit=1"]
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/healthz"]
       interval: 30s
-      # 15s, not 5s: on a slow disk under I/O contention a healthy app
-      # exceeded 5s (false "unhealthy").
+      # /healthz reads no database page; 15s still allows for a starved CPU
+      # (the Day story query this replaced exceeded 5s under I/O contention).
       timeout: 15s
       retries: 3
       start_period: 60s

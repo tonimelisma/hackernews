@@ -8,11 +8,10 @@
 // production (152k rows): "Day" ran at ~125ms median with a ~27s worst case, and
 // since better-sqlite3 is synchronous that worst case freezes the entire process.
 //
-// With stats present the planner switches to idx_stories_time for the selective
-// (Day/Week) windows — dropping "Day" to single-digit ms — while still using
-// idx_stories_score for the broad (Month/Year/All) windows. Best of both indexes,
-// chosen per query. Stats are refreshed each worker sync cycle (see worker.js) so
-// they stay accurate as the table grows.
+// With stats present the planner switched to the time index for the selective
+// (Day/Week) windows. The story and staleness queries now force their index
+// (storyService.js, worker.js; migration 004), so nothing refreshes these
+// statistics: re-running ANALYZE read every index and could flip plans.
 const up = (db) => {
   db.exec("ANALYZE");
 };

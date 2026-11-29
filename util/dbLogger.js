@@ -53,10 +53,6 @@ const createDbContext = () => {
       l1Hits++;
     },
 
-    query(table, description, count, ms) {
-      console.log(`[db-query] ${table} ${description} rows=${count} ms=${ms}`);
-    },
-
     log(label, extra = {}) {
       const ms = Date.now() - startTime;
       const cacheStr = (l1Hits || misses)

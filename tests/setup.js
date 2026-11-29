@@ -33,4 +33,35 @@ const closeDatabase = async () => {
   }
 };
 
-module.exports = { connect, clearDatabase, closeDatabase };
+/**
+ * Runs fn and returns every statement it ran on the shared connection with its
+ * EXPLAIN QUERY PLAN, so tests check the plans the code really uses.
+ */
+const queryPlansDuring = async (fn) => {
+  const { getDb } = require("../services/database");
+  const db = getDb();
+  const prepare = db.prepare;
+  const ran = [];
+  db.prepare = (sql) => {
+    const stmt = prepare.call(db, sql);
+    for (const method of ["run", "get", "all"]) {
+      const original = stmt[method];
+      stmt[method] = (...args) => {
+        ran.push({ sql, args });
+        return original.apply(stmt, args);
+      };
+    }
+    return stmt;
+  };
+  try {
+    await fn();
+  } finally {
+    db.prepare = prepare;
+  }
+  return ran.map(({ sql, args }) => ({
+    sql: sql.replace(/\s+/g, " ").trim(),
+    plan: prepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => r.detail).join(" | "),
+  }));
+};
+
+module.exports = { connect, clearDatabase, closeDatabase, queryPlansDuring };

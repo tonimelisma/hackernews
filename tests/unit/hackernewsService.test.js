@@ -184,8 +184,8 @@ describe("services/hackernews", () => {
       expect(row.url).toBeNull();
     });
 
-    // Validates: HN-038
-    it("tracks writes and queries via ctx", async () => {
+    // Validates: HN-038, HN-078
+    it("tracks writes via ctx and returns how many stories it added", async () => {
       const mockStory = {
         id: 502,
         by: "author",
@@ -199,11 +199,10 @@ describe("services/hackernews", () => {
 
       axios.get.mockResolvedValue({ data: mockStory });
 
-      const ctx = { write: jest.fn(), query: jest.fn() };
-      await hackernews.addStories([502], ctx);
+      const ctx = { write: jest.fn() };
+      expect(await hackernews.addStories([502], ctx)).toBe(1);
 
       expect(ctx.write).toHaveBeenCalledWith("stories", 1);
-      expect(ctx.query).toHaveBeenCalledTimes(1);
     });
 
     // Validates: HN-038
@@ -251,26 +250,19 @@ describe("services/hackernews", () => {
     });
 
     // Validates: HN-038
-    it("tracks writes and queries via ctx", async () => {
+    it("tracks writes via ctx", async () => {
       seedStory({ id: 800, score: 10, descendants: 5 });
 
-      const updatedData = {
-        id: 800,
-        descendants: 25,
-        score: 300,
-      };
+      axios.get.mockResolvedValue({ data: { id: 800, descendants: 25, score: 300 } });
 
-      axios.get.mockResolvedValue({ data: updatedData });
-
-      const ctx = { write: jest.fn(), query: jest.fn() };
+      const ctx = { write: jest.fn() };
       await hackernews.updateStories([800], ctx);
 
       expect(ctx.write).toHaveBeenCalledWith("stories", 1);
-      expect(ctx.query).toHaveBeenCalledTimes(1);
     });
 
     // Validates: HN-038
-    it("works without ctx (backward compat)", async () => {
+    it("works without ctx", async () => {
       seedStory({ id: 801, score: 10, descendants: 5 });
 
       axios.get.mockResolvedValue({ data: { id: 801, score: 20, descendants: 10 } });
@@ -282,43 +274,69 @@ describe("services/hackernews", () => {
       expect(row.score).toBe(20);
     });
 
-    // Validates: HN-031
-    it("returns array of updated {id, score, descendants}", async () => {
+    // Validates: HN-031, HN-078
+    it("reports how many stories it fetched, changed and found unchanged", async () => {
       seedStory({ id: 900, score: 10, descendants: 1 });
       seedStory({ id: 901, score: 20, descendants: 2 });
+      seedStory({ id: 902, score: 30, descendants: 3 });
 
       axios.get
         .mockResolvedValueOnce({ data: { id: 900, score: 150, descendants: 30 } })
-        .mockResolvedValueOnce({ data: { id: 901, score: 250, descendants: 40 } });
+        .mockResolvedValueOnce({ data: { id: 901, score: 20, descendants: 2 } })
+        .mockResolvedValueOnce({ data: null }); // the API failed for this one
 
-      const result = await hackernews.updateStories([900, 901]);
+      const result = await hackernews.updateStories([900, 901, 902]);
 
-      expect(result).toHaveLength(2);
-      expect(result).toContainEqual({ id: 900, score: 150, descendants: 30 });
-      expect(result).toContainEqual({ id: 901, score: 250, descendants: 40 });
+      expect(result).toEqual({ requested: 3, fetched: 2, changed: 1, unchanged: 1 });
     });
 
     // Validates: HN-031
-    it("returns empty array when no stories to update", async () => {
-      axios.get.mockResolvedValue({ data: null });
-
+    it("reports nothing to do for an empty list", async () => {
       const result = await hackernews.updateStories([]);
-      expect(result).toEqual([]);
+      expect(result).toEqual({ requested: 0, fetched: 0, changed: 0, unchanged: 0 });
+      expect(axios.get).not.toHaveBeenCalled();
     });
 
     // Validates: HN-031
-    it("skips stories with undefined score in return value", async () => {
-      seedStory({ id: 910, score: 50, descendants: 5 });
+    it("stores a deleted or flagged story's missing score as null", async () => {
       seedStory({ id: 911, score: 30, descendants: 2 });
 
-      axios.get
-        .mockResolvedValueOnce({ data: { id: 910, score: 150, descendants: 30 } })
-        .mockResolvedValueOnce({ data: { id: 911 } }); // deleted/flagged — no score
+      axios.get.mockResolvedValueOnce({ data: { id: 911 } }); // deleted/flagged — no score
 
-      const result = await hackernews.updateStories([910, 911]);
+      expect(await hackernews.updateStories([911])).toEqual({ requested: 1, fetched: 1, changed: 1, unchanged: 0 });
+      const { getDb } = require("../../services/database");
+      expect(getDb().prepare("SELECT score, descendants FROM stories WHERE id = 911").get()).toEqual({ score: null, descendants: null });
+    });
 
-      expect(result).toHaveLength(1);
-      expect(result[0]).toEqual({ id: 910, score: 150, descendants: 30 });
+    // Most refreshed stories (above all the week- and month-old ones) come back
+    // unchanged; rewriting their score, comment count and comment ids rewrote the
+    // row and its score-index entry every cycle for nothing.
+    // Validates: HN-080
+    it("only marks an unchanged story refreshed, without rewriting its data", async () => {
+      const { getDb } = require("../../services/database");
+      const database = getDb();
+      const long = Date.now() - 49 * 60 * 60 * 1000;
+      seedStory({ id: 920, score: 50, descendants: 5, updated: long });
+      database.prepare("UPDATE stories SET kids = '[1,2]' WHERE id = 920").run();
+      database.exec(`
+        CREATE TEMP TABLE rewrites (id INTEGER);
+        CREATE TEMP TRIGGER story_rewrite AFTER UPDATE OF score, descendants, kids ON main.stories
+        BEGIN INSERT INTO rewrites VALUES (new.id); END;
+      `);
+      try {
+        axios.get.mockResolvedValueOnce({ data: { id: 920, score: 50, descendants: 5, kids: [1, 2] } });
+        expect(await hackernews.updateStories([920])).toEqual({ requested: 1, fetched: 1, changed: 0, unchanged: 1 });
+        expect(database.prepare("SELECT count(*) c FROM rewrites").get().c).toBe(0);
+        const row = database.prepare("SELECT score, descendants, kids, updated FROM stories WHERE id = 920").get();
+        expect(row).toEqual({ score: 50, descendants: 5, kids: "[1,2]", updated: expect.any(Number) });
+        expect(row.updated).toBeGreaterThan(long);
+
+        axios.get.mockResolvedValueOnce({ data: { id: 920, score: 51, descendants: 5, kids: [1, 2] } });
+        expect(await hackernews.updateStories([920])).toEqual({ requested: 1, fetched: 1, changed: 1, unchanged: 0 });
+        expect(database.prepare("SELECT count(*) c FROM rewrites").get().c).toBe(1);
+      } finally {
+        database.exec("DROP TRIGGER temp.story_rewrite; DROP TABLE temp.rewrites;");
+      }
     });
   });
 });

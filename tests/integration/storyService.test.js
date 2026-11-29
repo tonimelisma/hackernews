@@ -72,9 +72,12 @@ describe("services/storyService", () => {
     });
 
     // Regression: Month used idx_stories_score on prod (16s worst case) when top
-    // scores fell outside the window. Year must use score index (~136k rows match).
+    // scores fell outside the window; Year must use the score index (~89% of rows
+    // match). Day, Week and Month pick their page from the (time, score, updated)
+    // index alone and read only the rows they return: before, the health check's
+    // "Day, limit 1" read every story row of the last day from disk.
     // Validates: HN-007
-    it("uses correct INDEXED BY hint per timespan", async () => {
+    it("plans every timespan on its index, reading story rows only for the page returned", async () => {
       await db.clearDatabase();
       const { getDb } = require("../../services/database");
       const database = getDb();
@@ -91,30 +94,35 @@ describe("services/storyService", () => {
         }
       })();
 
-      const monthThreshold = now - 28 * 24 * 60 * 60 * 1000;
-      const monthPlan = database.prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT id, score, time FROM stories INDEXED BY idx_stories_time
-         WHERE time > ? ORDER BY score DESC LIMIT 500`
-      ).all(monthThreshold).map(r => r.detail).join(" | ");
-      expect(monthPlan).toMatch(/idx_stories_time/);
-      expect(monthPlan).not.toMatch(/idx_stories_score/);
+      for (const timespan of ["Day", "Week", "Month"]) {
+        for (const hidden of [[], [8001, 8002]]) {
+          const plans = await db.queryPlansDuring(() => storyService.getStories(timespan, 1, 0, undefined, hidden));
+          expect(plans).toHaveLength(1);
+          expect(plans[0].plan).toMatch(/SEARCH stories USING COVERING INDEX idx_stories_time_score_updated \(time>\?\)/);
+          expect(plans[0].plan).toMatch(/SEARCH stories USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+          expect(plans[0].plan).not.toMatch(/idx_stories_score\b/);
+        }
+      }
+      for (const timespan of ["Year", "All"]) {
+        for (const hidden of [[], [1]]) {
+          const plans = await db.queryPlansDuring(() => storyService.getStories(timespan, 500, 0, undefined, hidden));
+          expect(plans).toHaveLength(1);
+          expect(plans[0].plan).toMatch(/SCAN stories USING INDEX idx_stories_score\b/);
+          expect(plans[0].plan).not.toMatch(/idx_stories_time/);
+        }
+      }
+    });
 
-      const yearThreshold = now - 365 * 24 * 60 * 60 * 1000;
-      const yearPlan = database.prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT id, score, time FROM stories INDEXED BY idx_stories_score
-         WHERE time > ? ORDER BY score DESC LIMIT 500`
-      ).all(yearThreshold).map(r => r.detail).join(" | ");
-      expect(yearPlan).toMatch(/idx_stories_score/);
-      expect(yearPlan).not.toMatch(/idx_stories_time/);
-
-      const allPlan = database.prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT id, score, time FROM stories INDEXED BY idx_stories_score
-         ORDER BY score DESC LIMIT 500`
-      ).all().map(r => r.detail).join(" | ");
-      expect(allPlan).toMatch(/idx_stories_score/);
+    // Validates: HN-003, HN-005
+    it("pages a time window by score and leaves hidden stories out", async () => {
+      // Week holds ids 1 (500) and 2 (300); add two more.
+      seedStory({ id: 6, score: 400, time: Date.now() - 1000 * 60 * 60 * 5 });
+      seedStory({ id: 7, score: 350, time: Date.now() - 1000 * 60 * 60 * 24 * 3 });
+      expect((await storyService.getStories("Week", 500)).map(s => s.id)).toEqual([1, 6, 7, 2]);
+      expect((await storyService.getStories("Week", 2, 1)).map(s => s.id)).toEqual([6, 7]);
+      expect((await storyService.getStories("Week", 2, 1, undefined, [6])).map(s => s.id)).toEqual([7, 2]);
+      const [story] = await storyService.getStories("Day", 1);
+      expect(story).toEqual({ id: 1, by: "author", descendants: 10, score: 500, time: expect.any(Date), title: "Test Story", url: "https://example.com" });
     });
 
     // Validates: HN-003

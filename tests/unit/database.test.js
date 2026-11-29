@@ -1,4 +1,7 @@
 const Database = require("better-sqlite3");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 
 describe("services/database", () => {
   beforeEach(() => {
@@ -46,10 +49,7 @@ describe("services/database", () => {
         "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%' ORDER BY name"
       ).all().map(r => r.name);
 
-      expect(indexes).toContain("idx_stories_score");
-      expect(indexes).toContain("idx_stories_time");
-      expect(indexes).toContain("idx_stories_time_updated");
-      expect(indexes).toContain("idx_hidden_username");
+      expect(indexes).toEqual(["idx_hidden_username", "idx_stories_score", "idx_stories_time_score_updated"]);
       memDb.close();
     });
 
@@ -61,6 +61,48 @@ describe("services/database", () => {
       initSchema(memDb);
       initSchema(memDb); // should not throw
       memDb.close();
+    });
+  });
+
+  // The production connection: settings for a 384 MB container on a slow disk,
+  // and the slow-statement log.
+  describe("getDb on a database file", () => {
+    let dir;
+    let logSpy;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "hn-db-test-"));
+      process.env.SQLITE_PATH = path.join(dir, "hackernews.db");
+      logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      const { getDb } = require("../../services/database");
+      getDb().close();
+      delete process.env.SQLITE_PATH;
+      fs.rmSync(dir, { recursive: true, force: true });
+      logSpy.mockRestore();
+    });
+
+    // Validates: HN-079
+    it("opens in WAL mode with a 16 MiB page cache, no mmap and in-memory temp storage", () => {
+      const { getDb } = require("../../services/database");
+      const db = getDb();
+      const pragma = (name) => db.pragma(name, { simple: true });
+      expect(pragma("journal_mode")).toBe("wal");
+      expect(pragma("synchronous")).toBe(1); // NORMAL
+      expect(pragma("cache_size")).toBe(-16384);
+      expect(pragma("mmap_size")).toBe(0);
+      expect(pragma("temp_store")).toBe(2); // MEMORY
+      expect(pragma("foreign_keys")).toBe(1);
+    });
+
+    // Validates: HN-077, HN-079
+    it("times every statement and logs the database's size once at open", () => {
+      const { getDb, slowQueryCount } = require("../../services/database");
+      const db = getDb();
+      expect(Object.prototype.hasOwnProperty.call(db.prepare("SELECT 1"), "all")).toBe(true);
+      expect(slowQueryCount()).toBe(0);
+      const opened = logSpy.mock.calls.map((c) => c[0]).filter((l) => /^\[db\] opened/.test(l));
+      expect(opened).toEqual([expect.stringMatching(/^\[db\] opened size=\d+\.\dMB pages=\d+ freePages=\d+ pageSize=4096 cache=16MiB$/)]);
     });
   });
 });

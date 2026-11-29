@@ -18,63 +18,46 @@ const getTimespanSeconds = (timespan) => {
   }
 };
 
+const COLUMNS = "id, by, descendants, score, time, title, url";
+
+// One statement per page, with its index forced (ADR 0011):
+// - Day, Week, Month: pick the page's ids from idx_stories_time_score_updated alone (the window
+//   is a range of the index and its entries carry the score), then read only those rows.
+// - Year, All: walk idx_stories_score from the top; about 89% of stories are in the Year window,
+//   so the first `limit` matches come within a few hundred entries.
 const getStories = async (timespan, limit, skip = undefined, ctx, hiddenIds = []) => {
   const skipN = isNaN(skip) ? 0 : skip;
   const db = getDb();
 
   const timespanSeconds = getTimespanSeconds(timespan);
-  let stories;
-
-  if (timespanSeconds === null) {
-    // "All" — score index matches ORDER BY; no time filter
-    if (hiddenIds.length > 0) {
-      const placeholders = hiddenIds.map(() => "?").join(",");
-      const stmt = db.prepare(
-        `SELECT id, by, descendants, score, time, title, url
-         FROM stories INDEXED BY idx_stories_score
-         WHERE id NOT IN (${placeholders})
-         ORDER BY score DESC
-         LIMIT ? OFFSET ?`
-      );
-      stories = stmt.all(...hiddenIds, limit, skipN);
-    } else {
-      const stmt = db.prepare(
-        `SELECT id, by, descendants, score, time, title, url
-         FROM stories INDEXED BY idx_stories_score
-         ORDER BY score DESC
-         LIMIT ? OFFSET ?`
-      );
-      stories = stmt.all(limit, skipN);
-    }
-  } else {
-    // Day–Month: time index (selective; score scan can take 16s+ on Month).
-    // Year: score index (~89% of rows match; time scan + sort takes 14–17s).
-    const indexHint = timespan === "Year"
-      ? " INDEXED BY idx_stories_score"
-      : " INDEXED BY idx_stories_time";
-    const threshold = Date.now() - timespanSeconds * 1000;
-    if (hiddenIds.length > 0) {
-      const placeholders = hiddenIds.map(() => "?").join(",");
-      const stmt = db.prepare(
-        `SELECT id, by, descendants, score, time, title, url
-         FROM stories${indexHint}
-         WHERE time > ?
-           AND id NOT IN (${placeholders})
-         ORDER BY score DESC
-         LIMIT ? OFFSET ?`
-      );
-      stories = stmt.all(threshold, ...hiddenIds, limit, skipN);
-    } else {
-      const stmt = db.prepare(
-        `SELECT id, by, descendants, score, time, title, url
-         FROM stories${indexHint}
-         WHERE time > ?
-         ORDER BY score DESC
-         LIMIT ? OFFSET ?`
-      );
-      stories = stmt.all(threshold, limit, skipN);
-    }
+  const conditions = [];
+  const params = [];
+  if (timespanSeconds !== null) {
+    conditions.push("time > ?");
+    params.push(Date.now() - timespanSeconds * 1000);
   }
+  if (hiddenIds.length > 0) {
+    conditions.push(`id NOT IN (${hiddenIds.map(() => "?").join(",")})`);
+    params.push(...hiddenIds);
+  }
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const stories = timespanSeconds === null || timespan === "Year"
+    ? db.prepare(
+      `SELECT ${COLUMNS} FROM stories INDEXED BY idx_stories_score
+       ${where}
+       ORDER BY score DESC
+       LIMIT ? OFFSET ?`
+    ).all(...params, limit, skipN)
+    : db.prepare(
+      `SELECT ${COLUMNS} FROM stories
+       WHERE id IN (
+         SELECT id FROM stories INDEXED BY idx_stories_time_score_updated
+         ${where}
+         ORDER BY score DESC
+         LIMIT ? OFFSET ?)
+       ORDER BY score DESC`
+    ).all(...params, limit, skipN);
 
   // Convert time from epoch ms (integer) to Date object for API compatibility
   const result = stories.map(s => ({

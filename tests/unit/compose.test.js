@@ -34,6 +34,19 @@ describe("docker-compose.yml (local, runtime contract)", () => {
     expect(Number(match[1])).toBeGreaterThanOrEqual(10);
   });
 
+  // The check ran the Day story query, which timed out on a busy disk; /healthz
+  // reads nothing. The image smoke test checks the same URL.
+  // Validates: HN-064
+  it("health-checks /healthz, as the image smoke test does", () => {
+    const test = compose.match(/healthcheck:\s*\n\s*test:\s*(\[.*\])/);
+    expect(test).not.toBeNull();
+    expect(JSON.parse(test[1])).toEqual(["CMD", "wget", "--spider", "-q", "http://localhost:3000/healthz"]);
+    const dev = fs.readFileSync(path.join(__dirname, "..", "..", "docker-compose.dev.yml"), "utf8");
+    expect(dev).toMatch(/"http:\/\/localhost:3000\/healthz"/);
+    const smoke = fs.readFileSync(path.join(__dirname, "..", "..", "scripts", "image-smoke.sh"), "utf8");
+    expect(smoke).toMatch(/^HEALTH="http:\/\/127\.0\.0\.1:\$PORT\/healthz"$/m);
+  });
+
   // Validates: HN-064
   it("caps container log size", () => {
     expect(compose).toMatch(/max-size:\s*"?\d+m"?/);

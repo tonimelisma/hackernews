@@ -82,6 +82,7 @@ const addStories = async (storyIdList, ctx) => {
   );
 
   const insertMany = db.transaction((stories) => {
+    let added = 0;
     for (const storyData of stories) {
       if (storyData) {
         try {
@@ -97,53 +98,60 @@ const addStories = async (storyIdList, ctx) => {
             Date.now()
           );
           ctx?.write("stories", 1);
+          added++;
         } catch (e) {
           console.error("addStories insert error:", e, storyData);
         }
       }
     }
+    return added;
   });
 
-  insertMany(latestRemoteStoryData);
-  ctx?.query("stories", `addStories batch size=${latestRemoteStoryData.length}`, latestRemoteStoryData.length, 0);
+  return insertMany(latestRemoteStoryData);
 };
 
+// Refreshes stories from the API. A story whose score, comment count and comment ids are what
+// is stored only gets its `updated` time moved, so an unchanged story costs one small write
+// instead of rewriting the row, its comment ids and its score-index entry.
 const updateStories = async (storyIdList, ctx) => {
+  const summary = { requested: storyIdList.length, fetched: 0, changed: 0, unchanged: 0 };
+  if (storyIdList.length === 0) return summary;
   const latestRemoteStoryData = await getItems(storyIdList);
   const db = getDb();
-  const updated = [];
 
   const update = db.prepare(
-    `UPDATE stories SET descendants = ?, kids = COALESCE(?, kids), score = ?, updated = ?
-     WHERE id = ?`
+    `UPDATE stories SET descendants = @descendants, kids = COALESCE(@kids, kids), score = @score, updated = @now
+     WHERE id = @id
+       AND (descendants IS NOT @descendants OR score IS NOT @score OR (@kids IS NOT NULL AND kids IS NOT @kids))`
   );
+  const touch = db.prepare(`UPDATE stories SET updated = ? WHERE id = ?`);
 
   const updateMany = db.transaction((stories) => {
     for (const storyData of stories) {
-      if (storyData) {
-        try {
-          update.run(
-            storyData.descendants !== undefined ? storyData.descendants : null,
-            storyData.kids ? JSON.stringify(storyData.kids) : null,
-            storyData.score !== undefined ? storyData.score : null,
-            Date.now(),
-            storyData.id
-          );
-          ctx?.write("stories", 1);
-          if (storyData.score !== undefined && storyData.score !== null) {
-            updated.push({ id: storyData.id, score: storyData.score, descendants: storyData.descendants });
-          }
-        } catch (e) {
-          console.error("updateStories update error:", e, storyData);
+      try {
+        const now = Date.now();
+        const changed = update.run({
+          id: storyData.id,
+          descendants: storyData.descendants ?? null,
+          kids: storyData.kids ? JSON.stringify(storyData.kids) : null,
+          score: storyData.score ?? null,
+          now,
+        }).changes;
+        if (changed) {
+          summary.changed++;
+        } else if (touch.run(now, storyData.id).changes) {
+          summary.unchanged++;
         }
+        ctx?.write("stories", 1);
+      } catch (e) {
+        console.error("updateStories update error:", e, storyData);
       }
     }
   });
 
+  summary.fetched = latestRemoteStoryData.length;
   updateMany(latestRemoteStoryData);
-  ctx?.query("stories", `updateStories batch size=${latestRemoteStoryData.length}`, latestRemoteStoryData.length, 0);
-
-  return updated;
+  return summary;
 };
 
 module.exports = {
