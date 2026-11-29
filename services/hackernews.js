@@ -77,8 +77,8 @@ const addStories = async (storyIdList, ctx) => {
   const db = getDb();
 
   const insert = db.prepare(
-    `INSERT OR REPLACE INTO stories (id, by, descendants, kids, score, time, title, url, updated)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT OR REPLACE INTO stories (id, by, descendants, score, time, title, url, updated)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
   const insertMany = db.transaction((stories) => {
@@ -90,7 +90,6 @@ const addStories = async (storyIdList, ctx) => {
             storyData.id,
             storyData.by || null,
             storyData.descendants || null,
-            storyData.kids ? JSON.stringify(storyData.kids) : null,
             storyData.score || null,
             storyData.time * 1000,
             storyData.title || null,
@@ -110,9 +109,9 @@ const addStories = async (storyIdList, ctx) => {
   return insertMany(latestRemoteStoryData);
 };
 
-// Refreshes stories from the API. A story whose score, comment count and comment ids are what
-// is stored only gets its `updated` time moved, so an unchanged story costs one small write
-// instead of rewriting the row, its comment ids and its score-index entry.
+// Refreshes stories from the API. A story whose score and comment count are what is stored only
+// gets its `updated` time moved, so an unchanged story costs one small write instead of
+// rewriting the row and its score-index entry.
 const updateStories = async (storyIdList, ctx) => {
   const summary = { requested: storyIdList.length, fetched: 0, changed: 0, unchanged: 0 };
   if (storyIdList.length === 0) return summary;
@@ -120,9 +119,8 @@ const updateStories = async (storyIdList, ctx) => {
   const db = getDb();
 
   const update = db.prepare(
-    `UPDATE stories SET descendants = @descendants, kids = COALESCE(@kids, kids), score = @score, updated = @now
-     WHERE id = @id
-       AND (descendants IS NOT @descendants OR score IS NOT @score OR (@kids IS NOT NULL AND kids IS NOT @kids))`
+    `UPDATE stories SET descendants = @descendants, score = @score, updated = @now
+     WHERE id = @id AND (descendants IS NOT @descendants OR score IS NOT @score)`
   );
   const touch = db.prepare(`UPDATE stories SET updated = ? WHERE id = ?`);
 
@@ -133,7 +131,6 @@ const updateStories = async (storyIdList, ctx) => {
         const changed = update.run({
           id: storyData.id,
           descendants: storyData.descendants ?? null,
-          kids: storyData.kids ? JSON.stringify(storyData.kids) : null,
           score: storyData.score ?? null,
           now,
         }).changes;

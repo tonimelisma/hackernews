@@ -103,7 +103,8 @@ hackernews/
 │   ├── 001-initial-schema.js       # Initial tables: stories, users, hidden + indexes
 │   ├── 002-analyze-statistics.js   # ANALYZE — query-planner stats shipped with the schema
 │   ├── 003-local-passwords.js      # users.password_hash, token_version, created_at
-│   └── 004-story-time-score-index.js # one (time, score, updated) index for time windows and staleness
+│   ├── 004-story-time-score-index.js # one (time, score, updated) index for time windows and staleness
+│   └── 005-drop-story-kids.js      # drops stories.kids (comment ids nothing read)
 │
 ├── util/
 │   ├── config.js                   # dotenv config (limitResults)
@@ -206,6 +207,7 @@ Everything is in the logs, on by default, at most a few lines a minute:
 |------|------|--------------|
 | `[db] opened size=…MB pages=… freePages=… pageSize=… cache=16MiB` | once, at start | database size and free pages, the page cache |
 | `Migration <name> applied in N ms` | each migration applied | how long the start was held up |
+| `[db] migrations applied=N walTruncated=…KB in N ms` | at start, when migrations ran | the WAL space a table-rewriting migration used, given back |
 | `[resources] window=60s fsRead=…KB fsWrite=…KB cpuUser=…ms cpuSys=…ms majorFaults=… slowQueries=… rss=…MB(±…) heap=… external=… total: …` | every minute (`bin/www`) | what the process cost the machine that minute. `fsRead` counts bytes the kernel had to fetch from storage for this process, including page faults; `majorFaults` separates reads caused by memory pressure (re-reading the binary, swap-ins) from file reads |
 | `[http] window=60s requests=… p50=… p95=… max=… routes: GET /api/v1/stories n=… p50=… max=…; …` | each minute with `/api` traffic | response times; unmatched paths share one `404` entry |
 | `[job] sync ids=… missing=… added=… stale=month:…,week:…,day:… fetched=… changed=… unchanged=… rowsRead=… rowsWritten=… ms=… fsRead=…KB fsWrite=…KB cpu=…ms` | each worker cycle | what the cycle did and cost |

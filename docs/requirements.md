@@ -86,8 +86,10 @@ lives in GitHub issues. `script/process-check` enforces the format.
 - **HN-031** When a sync cycle runs, the worker shall refresh the scores of stories from the last
   28 days not updated in 48 hours, the last 7 days not updated in 6 hours, and the last 24 hours
   not updated in 1 hour, at most 500 per tier. [verified]
-- **HN-080** When a refreshed story's score, comment count and comment IDs are unchanged, the
-  worker shall only update its refresh time. [verified]
+- **HN-080** When a refreshed story's score and comment count are unchanged, the worker shall only
+  update its refresh time. [verified]
+- **HN-081** The server shall not store a story's comment IDs; migration 005 removes the `kids`
+  column and keeps every story's other values. [verified]
 - **HN-032** The worker shall run neither `ANALYZE` nor `VACUUM`
   ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). [verified]
 - **HN-033** If the Hacker News API fails, then the client shall return no IDs or items instead of
@@ -107,6 +109,8 @@ lives in GitHub issues. `script/process-check` enforces the format.
   version 0, and their hidden history. [verified]
 - **HN-038** The server shall log one `[db]` line per request with per-table reads, writes and
   cache counts. [verified]
+- **HN-082** When the server has applied migrations at start, it shall checkpoint and truncate the
+  WAL, and log how much it gave back. [verified]
 - **HN-079** When the server opens the database, it shall set WAL mode, `synchronous=NORMAL`, a
   16 MiB page cache, no memory mapping and in-memory temporary storage, and log the database's
   size and free pages once. [verified]

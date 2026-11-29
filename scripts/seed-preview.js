@@ -26,8 +26,8 @@ const main = async () => {
   // stories.time and .updated are milliseconds (see services/hackernews.js).
   const now = Date.now();
   const insert = db.prepare(
-    `INSERT INTO stories (id, by, descendants, kids, score, time, title, url, updated)
-     VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?)`
+    `INSERT INTO stories (id, by, descendants, score, time, title, url, updated)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const samples = [
     ["Show HN: A tiny SQLite-backed news reader", "https://example.com/reader", 412, 180],
