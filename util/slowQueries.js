@@ -27,7 +27,7 @@ const instrumentSlowQueries = (db, {
 } = {}) => {
   const prepare = db.prepare.bind(db);
   const lastLogged = new Map(); // sql -> time of its last line
-  const stats = { slowCount: 0 };
+  const stats = { slowCount: 0, get tracked() { return lastLogged.size; } };
   let windowStart = -Infinity;
   let linesInWindow = 0;
   let suppressed = 0;
@@ -46,6 +46,8 @@ const instrumentSlowQueries = (db, {
     if (t - windowStart >= MINUTE_MS) {
       windowStart = t;
       linesInWindow = 0;
+      // SQL differs by placeholder count (hidden ids), so forget what no longer limits a line.
+      for (const [key, at] of lastLogged) if (t - at >= MINUTE_MS) lastLogged.delete(key);
     }
     const last = lastLogged.get(sql);
     if (linesInWindow >= MAX_LINES_PER_MINUTE || (last !== undefined && t - last < MINUTE_MS)) {

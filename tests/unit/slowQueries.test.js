@@ -76,6 +76,17 @@ describe("util/slowQueries", () => {
   });
 
   // Validates: HN-077
+  it("forgets statements it logged more than a minute ago", () => {
+    const { db, clock, stats } = setup();
+    clock.cost = 500;
+    for (let i = 0; i < 3; i++) db.prepare(`SELECT id + ${i} FROM t`).all();
+    expect(stats.tracked).toBe(3);
+    clock.tick(61_000);
+    db.prepare("SELECT v FROM t").all();
+    expect(stats.tracked).toBe(1);
+  });
+
+  // Validates: HN-077
   it("flattens whitespace and truncates long SQL in the line", () => {
     const { db, lines, clock } = setup();
     clock.cost = 500;

@@ -24,7 +24,7 @@ npm test && cd hackernews-frontend && npm test && cd ..
 | `tests/unit/hackernewsService.test.js` | Unit+DB | 20 | HN API functions (axios mocked), SQLite operations, ctx tracking, updateStories summary (fetched/changed/unchanged), an unchanged story only gets its refresh time (a temp trigger counts rewrites), deleted stories' null score, getAllStoryIds dedup |
 | `tests/unit/database.test.js` | Unit | 6 | getDb/setDb, initSchema creates tables/indexes/schema_migrations, idempotent schema init; on a temp file: the production pragmas, statements timed, `[db] opened` line |
 | `tests/unit/dbLogger.test.js` | Unit | 12 | createDbContext: counters, read/write, L1/MISS cache, per-table breakdown |
-| `tests/unit/slowQueries.test.js` | Unit | 6 | Statements over 200 ms logged with time, rows and plan (fake clock); `run`/`get`/`all` timed; once a minute per SQL, five lines a minute, suppressed count; SQL flattened and truncated |
+| `tests/unit/slowQueries.test.js` | Unit | 7 | Statements over 200 ms logged with time, rows and plan (fake clock); `run`/`get`/`all` timed; once a minute per SQL, five lines a minute, suppressed count, old entries forgotten; SQL flattened and truncated |
 | `tests/unit/metrics.test.js` | Unit | 5 | `[resources]` line from injected `resourceUsage`/`memoryUsage` (512-byte blocks, µs CPU, deltas), slow-query count per window; `[http]` p50/p95/max per route, bounded samples, unmatched paths grouped as `404` |
 | `tests/unit/migrator.test.js` | Unit | 18 | ensureMigrationsTable, runMigrations (order, skip, auto-create, tables, timestamps, duration logged), migration 002 sqlite_stat1, migration 003 adds password columns while preserving existing users/hidden and rolls back cleanly, migration 004 leaves exactly the score and `(time, score, updated)` indexes, keeps stories, rolls back; rollback, status |
 | `tests/unit/dockerfile.test.js` | Unit | 6 | Every base image pinned by digest; runtime image copies migrations/ (migration system) and scripts/users.js (account admin CLI) but not all of scripts/ (dev tooling), plus bin/routes/services/util; `/data` belongs to `node` and the image runs as `USER node` |
@@ -35,7 +35,7 @@ npm test && cd hackernews-frontend && npm test && cd ..
 | `tests/integration/api.test.js` | Integration | 52 | Full HTTP request/response via supertest: local-password login (success, wrong password, unknown user, no-password user, 400 validation incl. old HN payload, no credential logging, per-IP rate limit), sessions (pre-migration cookie stays valid, cookie upgraded to `tv`, simultaneous sessions, revoke-sessions, deleted user), `/healthz` (200 with no statement run, 503 with the database closed), `/api` request timing |
 | `tests/integration/users.test.js` | Integration | 24 | userService, `auth.verifyCredentials`, and the `scripts/users.js` CLI (`list`, `add`, `set-password` keeps sessions + history, `revoke-sessions`, validation and usage errors) via its exported `run()` |
 | `tests/integration/worker.test.js` | Integration | 15 | syncOnce() direct tests, compound staleness queries, batch limits, no ANALYZE or VACUUM, the staleness plan reads only the covering index, the `[job]` line, utility functions, empty getAllStoryIds |
-| **Total** | | **239** | |
+| **Total** | | **240** | |
 
 ### Frontend (Vitest + React Testing Library)
 
