@@ -10,7 +10,7 @@ HackerNews aggregator with a single Node.js process and a SQLite database, shipp
 | Component | Runtime | Entry Point | Purpose |
 |-----------|---------|-------------|---------|
 | Web Server | Node.js/Express | `bin/www` → `app.js` | REST API + static frontend |
-| Background Worker | Integrated (setInterval) | `worker.js:syncOnce()` | Sync stories from HN, update scores |
+| Background Worker | Integrated (`startWorker()`) | `worker.js:syncOnce()` | Sync stories from HN, update scores |
 | Frontend | React (Vite) | `hackernews-frontend/src/index.jsx` | SPA served as static files |
 | Database | SQLite (better-sqlite3) | `services/database.js` | Stories, users, hidden |
 
@@ -85,14 +85,14 @@ Both stages use `node:24-alpine` pinned by digest (Dependabot proposes digest/mi
 hackernews/
 ├── app.js                          # Express app (/healthz, middleware, routes, static)
 ├── bin/www                         # HTTP server bootstrap + SECRET validation + worker init
-├── worker.js                       # Background sync worker (syncOnce, 15m loop)
+├── worker.js                       # Background sync worker (syncOnce, startWorker: the 15-minute loop)
 ├── package.json                    # Backend dependencies + scripts
 │
 ├── routes/
 │   └── api.js                      # All API endpoints (/stories, /hidden, /login)
 │
 ├── services/
-│   ├── database.js                 # SQLite singleton (getDb, setDb, initSchema → runs migrations)
+│   ├── database.js                 # SQLite singleton (getDb runs migrations, setDb for tests)
 │   ├── migrator.js                 # Database migration runner (runMigrations, rollback, status)
 │   ├── storyService.js             # Story + hidden-story queries
 │   ├── userService.js              # users table: get/create/setPasswordHash/revokeSessions/list
@@ -170,16 +170,16 @@ hackernews/
 5. If authenticated, hidden story IDs are excluded via `WHERE id NOT IN (...)` in the SQL query
 6. Response: JSON array of stories
 
-### Background Worker (setInterval → HN API → SQLite)
-1. `bin/www:onListening()` runs initial `syncOnce()` and sets `setInterval` for 15-minute recurring sync
+### Background Worker (startWorker → HN API → SQLite)
+1. `bin/www:onListening()` calls `startWorker()` from `worker.js`: a `syncOnce()` at start and every 15 minutes; a cycle still running when the next is due is skipped with a `[job] sync skipped` line, and a cycle that throws is logged and the loop goes on
 2. `syncOnce()` from `worker.js`:
-   - Fetch ~1200 unique story IDs from HN API (`newstories` + `topstories` + `beststories`)
+   - Fetch ~1200 unique story IDs from HN API (`newstories` + `topstories` + `beststories`); every request times out after 10 s, and failed items are summed up in one `[hn]` line
    - Check which IDs are missing from SQLite via `checkStoryExists()`
    - Add missing stories via `INSERT OR REPLACE`
    - Update scores for stale stories, tiered by age: 1h/6h/48h, batch limit 500; the staleness query reads only the `(time, score, updated)` index, and a story that came back unchanged only gets its `updated` time moved
    - Log one `[job]` line with what it did and what it cost (see [Observability](#observability))
 3. All writes happen in SQLite transactions for performance
-4. Graceful shutdown: SIGTERM/SIGINT clear worker interval, close server and DB
+4. Graceful shutdown: SIGTERM/SIGINT stop the worker loop, close server and DB
 
 ### Static File Serving
 Express serves the Vite build output from `hackernews-frontend/build/` with a two-tier caching strategy:
@@ -211,6 +211,8 @@ Everything is in the logs, on by default, at most a few lines a minute:
 | `[resources] window=60s fsRead=…KB fsWrite=…KB cpuUser=…ms cpuSys=…ms majorFaults=… slowQueries=… rss=…MB(±…) heap=… external=… total: …` | every minute (`bin/www`) | what the process cost the machine that minute. `fsRead` counts bytes the kernel had to fetch from storage for this process, including page faults; `majorFaults` separates reads caused by memory pressure (re-reading the binary, swap-ins) from file reads |
 | `[http] window=60s requests=… p50=… p95=… max=… routes: GET /api/v1/stories n=… p50=… max=…; …` | each minute with `/api` traffic | response times; unmatched paths share one `404` entry |
 | `[job] sync ids=… missing=… added=… stale=month:…,week:…,day:… fetched=… changed=… unchanged=… rowsRead=… rowsWritten=… ms=… fsRead=…KB fsWrite=…KB cpu=…ms` | each worker cycle | what the cycle did and cost |
+| `[http] client error status=… type=… METHOD /path` | a request rejected as a client error (malformed JSON) | which route got bad input; never the body |
+| `[hn] story lists failed: …` / `[hn] items requested=… failed=… first=<id>: …` | when the Hacker News API fails | one line per failed list fetch or per batch of items |
 | `[slow-query] ms=… rows=… sql="…" plan="…" [suppressed=N]` | a statement over 200 ms | the statement and its `EXPLAIN QUERY PLAN`; each SQL at most once a minute, five lines a minute |
 
 Every statement on the production connection is timed by `util/slowQueries.js`, which wraps
@@ -245,18 +247,23 @@ The frontend uses relative URLs (`/api/v1/`) for all API calls. In development, 
   SQLite lazily with WAL and foreign keys and runs pending migrations
   ([ADR 0006](adr/0006-versioned-migrations-on-startup.md)); `setDb()` injects `:memory:`
   databases for tests, and `clearDatabase()` in `tests/setup.js` empties every table between
-  tests. `initSchema()` is `runMigrations()`.
+  tests.
 - **One query per story page**: `getStories()` filters by time, excludes hidden IDs, sorts by score
   and paginates in one statement, with a forced index per timespan; Day–Month choose the page's
   ids from the `(time, score, updated)` index and read only those rows
   ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). There is no client-side sorting or
   cache.
-- **Worker**: `worker.js` exports `syncOnce()` (one cycle) and runs `main()` only as a script;
-  `bin/www` runs it at start and every 15 minutes. A cycle fetches about 1200 unique IDs and
+- **Worker**: `worker.js` exports `syncOnce()` (one cycle) and `startWorker()` (the one loop,
+  which `bin/www` starts): a cycle at start and every 15 minutes, never two at once. A cycle fetches about 1200 unique IDs and
   updates at most 500 stale stories per tier. Nothing runs `ANALYZE` or `VACUUM` on a timer
   ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)).
 - **Health**: `GET /healthz` checks that the database connection is open and runs no statement;
   it is outside `/api` and the request log.
+- **Errors**: route handlers answer their own failures with `500 {"error":"internal server error"}`;
+  `errorHandler` in `util/middleware.js` does the same for anything else, except that a 4xx set by
+  middleware (a malformed JSON body) keeps its status with `{"error":"bad request"}` and is logged
+  as one `[http] client error status=… type=… METHOD /path` line, because the error object holds
+  the raw body (on `/login`, a password). Internal messages are logged, never sent.
 - **Input validation**: `/stories` maps unknown timespans to All; `/login` accepts only
   `{ username, password }` passing `auth.isValidUsername()` and a 1–1024 character password;
   `/hidden` takes a non-negative integer.

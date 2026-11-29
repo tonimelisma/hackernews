@@ -1,8 +1,5 @@
 const { getDb } = require("./database");
 
-// In-flight getHidden promises for deduplication (not a TTL cache)
-const hiddenPending = new Map();
-
 const getTimespanSeconds = (timespan) => {
   switch (timespan) {
     case "Day":
@@ -25,7 +22,7 @@ const COLUMNS = "id, by, descendants, score, time, title, url";
 //   is a range of the index and its entries carry the score), then read only those rows.
 // - Year, All: walk idx_stories_score from the top; about 89% of stories are in the Year window,
 //   so the first `limit` matches come within a few hundred entries.
-const getStories = async (timespan, limit, skip = undefined, ctx, hiddenIds = []) => {
+const getStories = (timespan, limit, skip = undefined, ctx, hiddenIds = []) => {
   const skipN = isNaN(skip) ? 0 : skip;
   const db = getDb();
 
@@ -69,28 +66,13 @@ const getStories = async (timespan, limit, skip = undefined, ctx, hiddenIds = []
   return result;
 };
 
-const getHidden = async (reqUsername, ctx) => {
-  // Deduplicate concurrent requests for the same user
-  if (hiddenPending.has(reqUsername)) {
-    return hiddenPending.get(reqUsername);
-  }
-
-  const promise = (async () => {
-    const db = getDb();
-    const rows = db.prepare("SELECT story_id FROM hidden WHERE username = ?").all(reqUsername);
-    ctx?.read("hidden", rows.length);
-    return rows.map(r => r.story_id);
-  })();
-
-  hiddenPending.set(reqUsername, promise);
-  try {
-    return await promise;
-  } finally {
-    hiddenPending.delete(reqUsername);
-  }
+const getHidden = (reqUsername, ctx) => {
+  const rows = getDb().prepare("SELECT story_id FROM hidden WHERE username = ?").all(reqUsername);
+  ctx?.read("hidden", rows.length);
+  return rows.map(r => r.story_id);
 };
 
-const upsertHidden = async (reqUsername, reqHidden, ctx) => {
+const upsertHidden = (reqUsername, reqHidden, ctx) => {
   const db = getDb();
   db.prepare("INSERT OR REPLACE INTO hidden (username, story_id) VALUES (?, ?)").run(reqUsername, reqHidden);
   ctx?.write("hidden", 1);

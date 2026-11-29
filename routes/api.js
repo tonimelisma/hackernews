@@ -104,13 +104,13 @@ router.get("/stories", async (req, res) => {
   const ctx = createDbContext();
   try {
     const user = await optionalAuth(req);
-    const hiddenIds = user ? await storyService.getHidden(user.username, ctx) : [];
+    const hiddenIds = user ? storyService.getHidden(user.username, ctx) : [];
 
     const skip = !isNaN(req.query.skip) && req.query.skip > 0
       ? parseInt(req.query.skip)
       : undefined;
 
-    const stories = await storyService.getStories(timespan, limit, skip, ctx, hiddenIds);
+    const stories = storyService.getStories(timespan, limit, skip, ctx, hiddenIds);
 
     res.json(stories);
     ctx.log("GET /stories", { timespan, count: stories.length });
@@ -123,7 +123,7 @@ router.get("/stories", async (req, res) => {
 router.get("/hidden", authenticateToken, async (req, res) => {
   const ctx = createDbContext();
   try {
-    const hidden = await storyService.getHidden(req.user.username, ctx);
+    const hidden = storyService.getHidden(req.user.username, ctx);
     res.status(200).json(hidden);
     ctx.log("GET /hidden", { user: req.user.username });
   } catch (e) {
@@ -138,7 +138,7 @@ router.post("/hidden", authenticateToken, async (req, res) => {
   }
   const ctx = createDbContext();
   try {
-    await storyService.upsertHidden(req.user.username, req.body.hidden, ctx);
+    storyService.upsertHidden(req.user.username, req.body.hidden, ctx);
     res.status(200).json({ hidden: req.body.hidden });
     ctx.log("POST /hidden", { user: req.user.username });
   } catch (e) {

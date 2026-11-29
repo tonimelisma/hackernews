@@ -3,6 +3,7 @@ const Remote = require("./services/hackernews");
 const { createDbContext } = require("./util/dbLogger");
 
 const WORKER_BATCH_LIMIT = 500;
+const SYNC_INTERVAL_MS = 15 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
@@ -19,10 +20,6 @@ const TIERS = [
 const STALE_SQL = `SELECT id FROM stories INDEXED BY idx_stories_time_score_updated
   WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?`;
 
-const sleep = time => {
-  return new Promise(resolve => setTimeout(resolve, time));
-};
-
 const kb = (blocks) => Math.round((blocks * 512) / 1024);
 
 // One sync cycle: add the stories Hacker News lists that are missing here, refresh the stale
@@ -38,7 +35,7 @@ const syncOnce = async () => {
     const allRemoteIds = await Remote.getAllStoryIds();
     job.ids = allRemoteIds.length;
     if (allRemoteIds.length > 0) {
-      const missingIds = await Remote.checkStoryExists(allRemoteIds, ctx);
+      const missingIds = Remote.checkStoryExists(allRemoteIds, ctx);
       job.missing = missingIds.length;
       if (missingIds.length > 0) {
         job.added = await Remote.addStories(missingIds, ctx);
@@ -79,19 +76,27 @@ const syncOnce = async () => {
   ].join(" "));
 };
 
-const main = async () => {
-  try {
-    while (true) {
-      await syncOnce();
-      await sleep(15 * 60 * 1000);
+// The one sync loop (bin/www starts it): a cycle at start and every 15 minutes. A cycle still
+// running when the next is due (a slow API, a slow disk) is not joined by a second one.
+const startWorker = ({ intervalMs = SYNC_INTERVAL_MS, sync = syncOnce } = {}) => {
+  let running = false;
+  const run = async () => {
+    if (running) {
+      console.log("[job] sync skipped: the previous cycle is still running");
+      return;
     }
-  } catch (e) {
-    console.error("fatal error:", e);
-  }
+    running = true;
+    try {
+      await sync();
+    } catch (e) {
+      console.error("[job] sync failed:", e);
+    } finally {
+      running = false;
+    }
+  };
+  run();
+  const timer = setInterval(run, intervalMs);
+  return { stop: () => clearInterval(timer) };
 };
 
-if (require.main === module) {
-  main();
-}
-
-module.exports = { main, syncOnce, sleep, WORKER_BATCH_LIMIT };
+module.exports = { syncOnce, startWorker, SYNC_INTERVAL_MS, WORKER_BATCH_LIMIT };

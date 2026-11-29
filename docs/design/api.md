@@ -54,7 +54,7 @@ Fetch stories sorted by score descending.
 ]
 ```
 
-**Error:** `500` on internal DB error.
+**Error:** `500` `{ "error": "internal server error" }` on an internal error (any route; the internal message is only logged). A malformed JSON body on any route answers `400` `{ "error": "bad request" }`.
 
 **Notes:**
 - Invalid `timespan` values silently default to `"All"` — no error returned.

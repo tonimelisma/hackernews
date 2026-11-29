@@ -189,7 +189,7 @@ describe("API routes", () => {
     it("returns 500 when storyService throws", async () => {
       const storyService = require("../../services/storyService");
       const original = storyService.getStories;
-      storyService.getStories = jest.fn().mockRejectedValue(new Error("db failure"));
+      storyService.getStories = jest.fn(() => { throw new Error("db failure"); });
 
       const res = await request(app).get("/api/v1/stories");
 
@@ -336,6 +336,18 @@ describe("API routes", () => {
   });
 
   describe("POST /api/v1/login", () => {
+    // A malformed JSON body is the client's error, not the server's.
+    // Validates: HN-083
+    it("returns 400 for a malformed JSON body", async () => {
+      const res = await request(app)
+        .post("/api/v1/login")
+        .set("Content-Type", "application/json")
+        .send('{"username": "x",');
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "bad request" });
+    });
+
     // Validates: HN-015
     it("returns username and sets cookie for correct password", async () => {
       await seedUser("validuser", "valid-password");

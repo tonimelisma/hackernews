@@ -3,7 +3,7 @@ const db = require("../setup");
 jest.mock("../../services/hackernews");
 const Remote = require("../../services/hackernews");
 
-const { syncOnce, sleep, WORKER_BATCH_LIMIT } = require("../../worker");
+const { syncOnce, startWorker, SYNC_INTERVAL_MS, WORKER_BATCH_LIMIT } = require("../../worker");
 
 beforeAll(async () => await db.connect());
 afterEach(async () => {
@@ -105,7 +105,7 @@ describe("syncOnce()", () => {
   // Validates: HN-030
   it("adds missing stories from getAllStoryIds", async () => {
     Remote.getAllStoryIds.mockResolvedValue([300, 200, 100]);
-    Remote.checkStoryExists.mockResolvedValue([300, 200, 100]);
+    Remote.checkStoryExists.mockReturnValue([300, 200, 100]);
 
     await syncOnce();
 
@@ -117,7 +117,7 @@ describe("syncOnce()", () => {
     seedStory({ id: 100, score: 50 });
 
     Remote.getAllStoryIds.mockResolvedValue([300, 200, 100]);
-    Remote.checkStoryExists.mockResolvedValue([300, 200]);
+    Remote.checkStoryExists.mockReturnValue([300, 200]);
 
     await syncOnce();
 
@@ -129,7 +129,7 @@ describe("syncOnce()", () => {
     seedStory({ id: 500, score: 200 });
 
     Remote.getAllStoryIds.mockResolvedValue([500, 400, 300]);
-    Remote.checkStoryExists.mockResolvedValue([]);
+    Remote.checkStoryExists.mockReturnValue([]);
 
     await syncOnce();
 
@@ -147,7 +147,7 @@ describe("syncOnce()", () => {
     });
 
     Remote.getAllStoryIds.mockResolvedValue([50]);
-    Remote.checkStoryExists.mockResolvedValue([]);
+    Remote.checkStoryExists.mockReturnValue([]);
 
     await syncOnce();
 
@@ -164,7 +164,7 @@ describe("syncOnce()", () => {
     });
 
     Remote.getAllStoryIds.mockResolvedValue([50]);
-    Remote.checkStoryExists.mockResolvedValue([]);
+    Remote.checkStoryExists.mockReturnValue([]);
 
     await syncOnce();
 
@@ -184,7 +184,7 @@ describe("syncOnce()", () => {
     }
 
     Remote.getAllStoryIds.mockResolvedValue([1]);
-    Remote.checkStoryExists.mockResolvedValue([]);
+    Remote.checkStoryExists.mockReturnValue([]);
 
     await syncOnce();
 
@@ -246,7 +246,7 @@ describe("syncOnce()", () => {
     seedStory({ id: 1, time: now - 2 * 60 * 60 * 1000, updated: now - 2 * 60 * 60 * 1000 }); // stale for Day
     seedStory({ id: 2, time: now - 3 * 24 * 60 * 60 * 1000, updated: now - 7 * 60 * 60 * 1000 }); // stale for Week
     Remote.getAllStoryIds.mockResolvedValue([1, 2, 3]);
-    Remote.checkStoryExists.mockResolvedValue([3]);
+    Remote.checkStoryExists.mockReturnValue([3]);
     Remote.updateStories.mockImplementation(async (ids) => ({ requested: ids.length, fetched: ids.length, changed: 0, unchanged: ids.length }));
 
     const log = jest.spyOn(console, "log").mockImplementation(() => {});
@@ -260,16 +260,59 @@ describe("syncOnce()", () => {
   });
 });
 
-describe("utility functions", () => {
-  // Validates: HN-030
-  it("sleep resolves after delay", async () => {
+// bin/www starts the one sync loop; a cycle still running when the next is due
+// (a slow API, a slow disk) is not joined by a second one.
+describe("startWorker()", () => {
+  let log;
+  beforeEach(() => {
     jest.useFakeTimers();
-    const promise = sleep(1000);
-    jest.advanceTimersByTime(1000);
-    await promise;
-    jest.useRealTimers();
+    log = jest.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => jest.useRealTimers());
+
+  // Validates: HN-034
+  it("runs a cycle at start and every 15 minutes until stopped", async () => {
+    const sync = jest.fn().mockResolvedValue();
+    const worker = startWorker({ sync });
+    expect(sync).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
+    await jest.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
+    expect(sync).toHaveBeenCalledTimes(3);
+    expect(SYNC_INTERVAL_MS).toBe(15 * 60 * 1000);
+
+    worker.stop();
+    await jest.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
+    expect(sync).toHaveBeenCalledTimes(3);
   });
 
+  // Validates: HN-034
+  it("skips a cycle while the previous one still runs, and logs it", async () => {
+    let finish;
+    const sync = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+    const worker = startWorker({ sync });
+    await jest.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("[job] sync skipped: the previous cycle is still running");
+
+    finish();
+    await jest.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
+    expect(sync).toHaveBeenCalledTimes(2);
+    worker.stop();
+  });
+
+  // Validates: HN-034
+  it("keeps running after a cycle throws", async () => {
+    const errors = jest.spyOn(console, "error").mockImplementation(() => {});
+    const sync = jest.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue();
+    const worker = startWorker({ sync });
+    await jest.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(errors).toHaveBeenCalledWith("[job] sync failed:", expect.any(Error));
+    worker.stop();
+  });
+});
+
+describe("utility functions", () => {
   // Validates: HN-031
   it("exports WORKER_BATCH_LIMIT", () => {
     expect(WORKER_BATCH_LIMIT).toBe(500);

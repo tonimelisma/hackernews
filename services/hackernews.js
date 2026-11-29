@@ -1,22 +1,17 @@
 const axios = require("axios");
 const { getDb } = require("./database");
 
-const newStoriesUrl =
-  "https://hacker-news.firebaseio.com/v0/newstories.json?print=pretty";
-const topStoriesUrl =
-  "https://hacker-news.firebaseio.com/v0/topstories.json?print=pretty";
-const bestStoriesUrl =
-  "https://hacker-news.firebaseio.com/v0/beststories.json?print=pretty";
-
-const itemUrl = item =>
-  `https://hacker-news.firebaseio.com/v0/item/${item}.json?print=pretty`;
+const API = "https://hacker-news.firebaseio.com/v0";
+// Every request gives up after this long: one that never answered stalled the sync for good.
+const REQUEST_TIMEOUT_MS = 10_000;
+const get = (path) => axios.get(`${API}/${path}.json`, { timeout: REQUEST_TIMEOUT_MS });
 
 const getAllStoryIds = async () => {
   try {
     const [newRes, topRes, bestRes] = await Promise.all([
-      axios.get(newStoriesUrl),
-      axios.get(topStoriesUrl),
-      axios.get(bestStoriesUrl),
+      get("newstories"),
+      get("topstories"),
+      get("beststories"),
     ]);
     const combined = [
       ...(newRes.data || []),
@@ -25,39 +20,32 @@ const getAllStoryIds = async () => {
     ];
     return [...new Set(combined)];
   } catch (e) {
-    console.error("getAllStoryIds error:", e);
+    console.error(`[hn] story lists failed: ${e.message}`);
     return [];
-  }
-};
-
-const getItem = async itemId => {
-  try {
-    const itemData = await axios.get(itemUrl(itemId));
-    return itemData.data;
-  } catch (e) {
-    console.error("getItem error:", e);
   }
 };
 
 const BATCH_SIZE = 20;
 
+// Fetches items 20 at a time. Failures are left out and summarized in one line, so an outage
+// does not log one error per item.
 const getItems = async itemIdList => {
   const results = [];
+  const failed = [];
   for (let i = 0; i < itemIdList.length; i += BATCH_SIZE) {
     const batch = itemIdList.slice(i, i + BATCH_SIZE);
-    const promiseArray = batch.map(async storyId => {
-      const storyData = await getItem(storyId);
-      if (storyData) {
-        return storyData;
-      }
-    });
-    const batchResults = await Promise.all(promiseArray);
+    const batchResults = await Promise.all(batch.map((id) =>
+      get(`item/${id}`).then((res) => res.data, (e) => { failed.push({ id, message: e.message }); })
+    ));
     results.push(...batchResults.filter(Boolean));
+  }
+  if (failed.length > 0) {
+    console.error(`[hn] items requested=${itemIdList.length} failed=${failed.length} first=${failed[0].id}: ${failed[0].message}`);
   }
   return results;
 };
 
-const checkStoryExists = async (storyIdList, ctx) => {
+const checkStoryExists = (storyIdList, ctx) => {
   const db = getDb();
   const missingStories = [];
   const placeholders = storyIdList.map(() => "?").join(",");
@@ -152,8 +140,8 @@ const updateStories = async (storyIdList, ctx) => {
 };
 
 module.exports = {
+  REQUEST_TIMEOUT_MS,
   getAllStoryIds,
-  getItem,
   getItems,
   addStories,
   updateStories,

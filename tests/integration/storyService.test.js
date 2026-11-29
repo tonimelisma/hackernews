@@ -42,32 +42,32 @@ describe("services/storyService", () => {
 
     // Validates: HN-001
     it("returns stories for Day timespan (last 24h)", async () => {
-      const result = await storyService.getStories("Day", 500);
+      const result = storyService.getStories("Day", 500);
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe(1);
     });
 
     // Validates: HN-001
     it("returns stories for Week timespan (last 7d)", async () => {
-      const result = await storyService.getStories("Week", 500);
+      const result = storyService.getStories("Week", 500);
       expect(result).toHaveLength(2);
     });
 
     // Validates: HN-001
     it("returns stories for Month timespan (last 28d)", async () => {
-      const result = await storyService.getStories("Month", 500);
+      const result = storyService.getStories("Month", 500);
       expect(result).toHaveLength(3);
     });
 
     // Validates: HN-001
     it("returns stories for Year timespan (last 365d)", async () => {
-      const result = await storyService.getStories("Year", 500);
+      const result = storyService.getStories("Year", 500);
       expect(result).toHaveLength(4);
     });
 
     // Validates: HN-002
     it("returns all stories for All timespan", async () => {
-      const result = await storyService.getStories("All", 500);
+      const result = storyService.getStories("All", 500);
       expect(result).toHaveLength(5);
     });
 
@@ -118,36 +118,36 @@ describe("services/storyService", () => {
       // Week holds ids 1 (500) and 2 (300); add two more.
       seedStory({ id: 6, score: 400, time: Date.now() - 1000 * 60 * 60 * 5 });
       seedStory({ id: 7, score: 350, time: Date.now() - 1000 * 60 * 60 * 24 * 3 });
-      expect((await storyService.getStories("Week", 500)).map(s => s.id)).toEqual([1, 6, 7, 2]);
-      expect((await storyService.getStories("Week", 2, 1)).map(s => s.id)).toEqual([6, 7]);
-      expect((await storyService.getStories("Week", 2, 1, undefined, [6])).map(s => s.id)).toEqual([7, 2]);
-      const [story] = await storyService.getStories("Day", 1);
+      expect((storyService.getStories("Week", 500)).map(s => s.id)).toEqual([1, 6, 7, 2]);
+      expect((storyService.getStories("Week", 2, 1)).map(s => s.id)).toEqual([6, 7]);
+      expect((storyService.getStories("Week", 2, 1, undefined, [6])).map(s => s.id)).toEqual([7, 2]);
+      const [story] = storyService.getStories("Day", 1);
       expect(story).toEqual({ id: 1, by: "author", descendants: 10, score: 500, time: expect.any(Date), title: "Test Story", url: "https://example.com" });
     });
 
     // Validates: HN-003
     it("sorts by score descending", async () => {
-      const result = await storyService.getStories("All", 500);
+      const result = storyService.getStories("All", 500);
       expect(result[0].score).toBe(500);
       expect(result[4].score).toBe(50);
     });
 
     // Validates: HN-003
     it("respects limit parameter", async () => {
-      const result = await storyService.getStories("All", 2);
+      const result = storyService.getStories("All", 2);
       expect(result).toHaveLength(2);
     });
 
     // Validates: HN-003
     it("respects skip parameter", async () => {
-      const result = await storyService.getStories("All", 2, 2);
+      const result = storyService.getStories("All", 2, 2);
       expect(result).toHaveLength(2);
       expect(result[0].score).toBe(200);
     });
 
     // Validates: HN-008
     it("returns correct field projection (no _id)", async () => {
-      const result = await storyService.getStories("All", 1);
+      const result = storyService.getStories("All", 1);
       const story = result[0];
       expect(story._id).toBeUndefined();
       expect(story.by).toBeDefined();
@@ -158,15 +158,15 @@ describe("services/storyService", () => {
 
     // Validates: HN-008
     it("converts time to Date objects", async () => {
-      const result = await storyService.getStories("All", 1);
+      const result = storyService.getStories("All", 1);
       expect(result[0].time).toBeInstanceOf(Date);
     });
 
     // Validates: HN-003
     it("returns fresh data on second call", async () => {
-      const first = await storyService.getStories("All", 500);
+      const first = storyService.getStories("All", 500);
       seedStory({ id: 99, score: 999, time: Date.now() - 48 * 60 * 60 * 1000 });
-      const second = await storyService.getStories("All", 500);
+      const second = storyService.getStories("All", 500);
       expect(second).toHaveLength(first.length + 1);
     });
 
@@ -194,7 +194,7 @@ describe("services/storyService", () => {
         });
       }
 
-      const result = await storyService.getStories("Year", 500);
+      const result = storyService.getStories("Year", 500);
       // The 10 old high-scoring stories must appear at the top
       const topIds = result.slice(0, 10).map(s => s.id);
       for (let i = 501; i <= 510; i++) {
@@ -204,7 +204,7 @@ describe("services/storyService", () => {
 
     // Validates: HN-005
     it("filters out hidden stories when hiddenIds provided", async () => {
-      const result = await storyService.getStories("All", 500, undefined, undefined, [1, 3]);
+      const result = storyService.getStories("All", 500, undefined, undefined, [1, 3]);
       expect(result).toHaveLength(3);
       expect(result.map(s => s.id)).not.toContain(1);
       expect(result.map(s => s.id)).not.toContain(3);
@@ -212,7 +212,7 @@ describe("services/storyService", () => {
 
     // Validates: HN-005
     it("returns correct count after filtering hidden stories", async () => {
-      const result = await storyService.getStories("All", 2, undefined, undefined, [1]);
+      const result = storyService.getStories("All", 2, undefined, undefined, [1]);
       expect(result).toHaveLength(2);
       // Highest remaining scores are 300, 200 (id=2 and id=3)
       expect(result[0].score).toBe(300);
@@ -221,14 +221,14 @@ describe("services/storyService", () => {
 
     // Validates: HN-005
     it("returns all stories when hiddenIds is empty", async () => {
-      const result = await storyService.getStories("All", 500, undefined, undefined, []);
+      const result = storyService.getStories("All", 500, undefined, undefined, []);
       expect(result).toHaveLength(5);
     });
 
     // Validates: HN-005
     it("does not mutate hiddenIds array", async () => {
       const hiddenIds = [2, 1];
-      await storyService.getStories("All", 10, 0, null, hiddenIds);
+      storyService.getStories("All", 10, 0, null, hiddenIds);
       expect(hiddenIds).toEqual([2, 1]);
     });
 
@@ -239,7 +239,7 @@ describe("services/storyService", () => {
       seedStory({ id: 1, score: 100, time: Date.now(), url: null });
       seedStory({ id: 2, score: 200, time: Date.now(), url: "https://example.com" });
 
-      const result = await storyService.getStories("All", 500);
+      const result = storyService.getStories("All", 500);
       expect(result).toHaveLength(2);
       const noUrlStory = result.find(s => s.id === 1);
       expect(noUrlStory.url).toBeNull();
@@ -255,13 +255,13 @@ describe("services/storyService", () => {
       d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("testuser", 123);
       d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("testuser", 456);
 
-      const result = await storyService.getHidden("testuser");
+      const result = storyService.getHidden("testuser");
       expect(result.sort()).toEqual([123, 456]);
     });
 
     // Validates: HN-013
     it("returns empty array when user does not exist", async () => {
-      const result = await storyService.getHidden("nonexistent");
+      const result = storyService.getHidden("nonexistent");
       expect(result).toEqual([]);
     });
 
@@ -273,25 +273,8 @@ describe("services/storyService", () => {
       d.prepare("INSERT INTO users (username) VALUES (?)").run("nodoc");
       d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("nodoc", 789);
 
-      const result = await storyService.getHidden("nodoc");
+      const result = storyService.getHidden("nodoc");
       expect(result).toEqual([789]);
-    });
-
-    // Validates: HN-013
-    it("deduplicates concurrent getHidden calls for same user", async () => {
-      const { getDb } = require("../../services/database");
-      const d = getDb();
-      d.prepare("INSERT INTO users (username) VALUES (?)").run("dedupuser");
-      d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("dedupuser", 100);
-      d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("dedupuser", 200);
-
-      const [result1, result2] = await Promise.all([
-        storyService.getHidden("dedupuser"),
-        storyService.getHidden("dedupuser"),
-      ]);
-
-      expect(result1.sort()).toEqual([100, 200]);
-      expect(result2.sort()).toEqual([100, 200]);
     });
   });
 
@@ -300,7 +283,7 @@ describe("services/storyService", () => {
     // silently create a password-less user row.
     // Validates: HN-011, HN-017
     it("does not create a user row", async () => {
-      await storyService.upsertHidden("newuser", 789);
+      storyService.upsertHidden("newuser", 789);
 
       const { getDb } = require("../../services/database");
       const d = getDb();
@@ -317,7 +300,7 @@ describe("services/storyService", () => {
       d.prepare("INSERT INTO users (username) VALUES (?)").run("existinguser");
       d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("existinguser", 100);
 
-      await storyService.upsertHidden("existinguser", 200);
+      storyService.upsertHidden("existinguser", 200);
 
       const hidden = d.prepare("SELECT story_id FROM hidden WHERE username = ?").all("existinguser");
       const ids = hidden.map(r => r.story_id);
@@ -332,12 +315,12 @@ describe("services/storyService", () => {
       d.prepare("INSERT INTO users (username) VALUES (?)").run("invaliduser");
       d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("invaliduser", 100);
 
-      const first = await storyService.getHidden("invaliduser");
+      const first = storyService.getHidden("invaliduser");
       expect(first).toEqual([100]);
 
-      await storyService.upsertHidden("invaliduser", 200);
+      storyService.upsertHidden("invaliduser", 200);
 
-      const second = await storyService.getHidden("invaliduser");
+      const second = storyService.getHidden("invaliduser");
       expect(second.sort()).toEqual([100, 200]);
     });
 
@@ -348,7 +331,7 @@ describe("services/storyService", () => {
       d.prepare("INSERT INTO users (username) VALUES (?)").run("testuser");
       d.prepare("INSERT INTO hidden (username, story_id) VALUES (?, ?)").run("testuser", 100);
 
-      await storyService.upsertHidden("testuser", 100);
+      storyService.upsertHidden("testuser", 100);
 
       const hidden = d.prepare("SELECT story_id FROM hidden WHERE username = ?").all("testuser");
       const count = hidden.filter(r => r.story_id === 100).length;

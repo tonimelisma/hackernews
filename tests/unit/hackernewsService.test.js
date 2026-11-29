@@ -48,6 +48,23 @@ describe("services/hackernews", () => {
       expect(result).toHaveLength(6);
     });
 
+    // A request without a timeout that never answers stalled the sync for good;
+    // pretty-printed JSON only made every response bigger.
+    // Validates: HN-030, HN-033
+    it("asks for compact JSON with a timeout on every request", async () => {
+      axios.get.mockResolvedValue({ data: [1] });
+      await hackernews.getAllStoryIds();
+      axios.get.mockResolvedValue({ data: { id: 1 } });
+      await hackernews.getItems([1]);
+
+      expect(axios.get).toHaveBeenCalledTimes(4);
+      for (const [url, options] of axios.get.mock.calls) {
+        expect(url).toMatch(/^https:\/\/hacker-news\.firebaseio\.com\/v0\/[a-z0-9/]+\.json$/);
+        expect(options).toEqual({ timeout: hackernews.REQUEST_TIMEOUT_MS });
+      }
+      expect(hackernews.REQUEST_TIMEOUT_MS).toBe(10_000);
+    });
+
     // Validates: HN-033
     it("returns empty array on error", async () => {
       axios.get.mockRejectedValue(new Error("network error"));
@@ -61,30 +78,24 @@ describe("services/hackernews", () => {
     });
   });
 
-  describe("getItem", () => {
-    // Validates: HN-030
-    it("fetches a single item by ID", async () => {
-      const mockItem = { id: 123, title: "Test Story" };
-      axios.get.mockResolvedValue({ data: mockItem });
-
-      const result = await hackernews.getItem(123);
-      expect(result).toEqual(mockItem);
-    });
-
-    // Validates: HN-033
-    it("returns undefined on error", async () => {
-      axios.get.mockRejectedValue(new Error("not found"));
-
-      const consoleSpy = jest
-        .spyOn(console, "error")
-        .mockImplementation(() => {});
-      const result = await hackernews.getItem(999);
-      expect(result).toBeUndefined();
-      consoleSpy.mockRestore();
-    });
-  });
-
   describe("getItems", () => {
+    // An outage used to log one full axios error object per item: about 1,000
+    // multi-kilobyte dumps a cycle.
+    // Validates: HN-033
+    it("logs one line for all the items that failed", async () => {
+      axios.get
+        .mockResolvedValueOnce({ data: { id: 1 } })
+        .mockRejectedValueOnce(new Error("timeout of 10000ms exceeded"))
+        .mockRejectedValueOnce(new Error("socket hang up"));
+      const errors = jest.spyOn(console, "error").mockImplementation(() => {});
+
+      const result = await hackernews.getItems([1, 2, 3]);
+
+      expect(result).toEqual([{ id: 1 }]);
+      expect(errors.mock.calls).toEqual([["[hn] items requested=3 failed=2 first=2: timeout of 10000ms exceeded"]]);
+      errors.mockRestore();
+    });
+
     // Validates: HN-030
     it("fetches multiple items in parallel", async () => {
       const item1 = { id: 1, title: "Story 1" };
@@ -104,7 +115,7 @@ describe("services/hackernews", () => {
     it("returns IDs of stories not in the database", async () => {
       seedStory({ id: 100 });
 
-      const result = await hackernews.checkStoryExists([100, 200, 300]);
+      const result = hackernews.checkStoryExists([100, 200, 300]);
       expect(result).toEqual([200, 300]);
     });
 
@@ -112,7 +123,7 @@ describe("services/hackernews", () => {
     it("returns empty array when all stories exist", async () => {
       seedStory({ id: 100 });
 
-      const result = await hackernews.checkStoryExists([100]);
+      const result = hackernews.checkStoryExists([100]);
       expect(result).toEqual([]);
     });
 
@@ -120,15 +131,15 @@ describe("services/hackernews", () => {
     it("tracks reads via ctx", async () => {
       seedStory({ id: 100 });
 
-      const ctx = { read: jest.fn(), query: jest.fn() };
-      await hackernews.checkStoryExists([100, 200], ctx);
+      const ctx = { read: jest.fn() };
+      hackernews.checkStoryExists([100, 200], ctx);
 
       expect(ctx.read).toHaveBeenCalledWith("stories", 1);
     });
 
     // Validates: HN-038
-    it("works without ctx (backward compat)", async () => {
-      const result = await hackernews.checkStoryExists([999]);
+    it("works without ctx", async () => {
+      const result = hackernews.checkStoryExists([999]);
       expect(result).toEqual([999]);
     });
   });
@@ -206,7 +217,7 @@ describe("services/hackernews", () => {
     });
 
     // Validates: HN-038
-    it("works without ctx (backward compat)", async () => {
+    it("works without ctx", async () => {
       const mockStory = {
         id: 503,
         by: "author",

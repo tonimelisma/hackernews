@@ -26,8 +26,11 @@ lives in GitHub issues. `script/process-check` enforces the format.
   index ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). [verified]
 - **HN-008** Each story returned shall carry its id, author, title, URL (absent for self-posts),
   score, comment count and time as a date. [verified]
-- **HN-009** If handling a request throws, then the server shall respond 500 with an error message
-  and log the error. [verified]
+- **HN-009** If handling a request throws, then the server shall respond 500 with
+  `{"error":"internal server error"}`, never the internal message, and log the error. [verified]
+- **HN-083** If a request is rejected as a client error by middleware (a malformed JSON body), then
+  the server shall respond with that 4xx status and `{"error":"bad request"}`, and log one line
+  with the status, error type, method and path, without the request body. [verified]
 - **HN-010** When a client requests an unknown endpoint, the server shall respond 404. [verified]
 
 ## Hidden stories
@@ -92,11 +95,12 @@ lives in GitHub issues. `script/process-check` enforces the format.
   column and keeps every story's other values. [verified]
 - **HN-032** The worker shall run neither `ANALYZE` nor `VACUUM`
   ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). [verified]
-- **HN-033** If the Hacker News API fails, then the client shall return no IDs or items instead of
-  throwing. [verified]
+- **HN-033** If the Hacker News API fails or does not answer a request within 10 s, then the client
+  shall return no IDs or leave out the items, logging one line for all the items that failed,
+  instead of throwing. [verified]
 - **HN-034** While the server runs and `DISABLE_WORKER` is not `true`, it shall run a sync cycle at
-  start and every 15 minutes in the same process.
-  unverified: `bin/www` is not under test; `scripts/preview.sh` runs with the worker disabled.
+  start and every 15 minutes in the same process, skipping (and logging) a cycle while the previous
+  one still runs and continuing after a cycle that throws. [verified]
 
 ## Database
 
@@ -107,8 +111,8 @@ lives in GitHub issues. `script/process-check` enforces the format.
   record. [verified]
 - **HN-037** When migration 003 runs, it shall keep existing users, with no password and token
   version 0, and their hidden history. [verified]
-- **HN-038** The server shall log one `[db]` line per request with per-table reads, writes and
-  cache counts. [verified]
+- **HN-038** The server shall log one `[db]` line per request with per-table reads and writes and
+  its time. [verified]
 - **HN-082** When the server has applied migrations at start, it shall checkpoint and truncate the
   WAL, and log how much it gave back. [verified]
 - **HN-079** When the server opens the database, it shall set WAL mode, `synchronous=NORMAL`, a
