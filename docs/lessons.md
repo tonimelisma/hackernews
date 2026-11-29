@@ -18,6 +18,10 @@ that became an ADR or a test are removed from here.
   that read 20× more. Profile with `EXPLAIN QUERY PLAN` and bytes read from a cold cache
   (`posix_fadvise(DONTNEED)` on the database file, then `/proc/self/io`), not wall time on a warm
   one ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)).
+- `ALTER TABLE … DROP COLUMN` rewrites every row inside one transaction: the WAL grows to most of
+  the table's size (51 MB for an 83 MB file) and keeps that size until `wal_checkpoint(TRUNCATE)`.
+  Rows shrink in place, so pages are freed only where a row lost overflow pages; nothing is
+  compacted and the file does not shrink.
 - better-sqlite3 binds `?`, `@name`, `:name` and `$name`, not numbered `?NNN`: an `UPDATE … ?1`
   silently matched nothing.
 - better-sqlite3 opens connections with a 16 MiB page cache (`-16000`) and `synchronous=NORMAL`

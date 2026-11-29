@@ -15,7 +15,6 @@ CREATE TABLE IF NOT EXISTS stories (
   id INTEGER PRIMARY KEY,
   by TEXT,
   descendants INTEGER,
-  kids TEXT,
   score INTEGER,
   time INTEGER NOT NULL,
   title TEXT,
@@ -27,12 +26,16 @@ CREATE INDEX IF NOT EXISTS idx_stories_score ON stories(score DESC);
 CREATE INDEX idx_stories_time_score_updated ON stories(time, score, updated);
 ```
 
+Migration 005 dropped `kids`, the API's comment ids: nothing read them, and because they came
+before `score`, `time`, `title` and `url` in each row, reading those walked the overflow pages of
+stories with many comments. `DROP COLUMN` rewrote each row in place; the file kept its size and
+the pages it freed are reused by new rows.
+
 | Column | Type | Description |
 |--------|------|-------------|
 | `id` | INTEGER PRIMARY KEY | HN story ID (natural numeric order) |
 | `by` | TEXT | Author username |
 | `descendants` | INTEGER | Comment count |
-| `kids` | TEXT | JSON array of child comment IDs, or NULL |
 | `score` | INTEGER | HN score (upvotes) |
 | `time` | INTEGER NOT NULL | Story timestamp (epoch milliseconds) |
 | `title` | TEXT | Story title |
@@ -127,7 +130,7 @@ every cycle, and its estimates are what flipped the staleness plan. `VACUUM` doe
 
 | Component | Behavior |
 |-----------|----------|
-| `services/database.js` | Lazy singleton — `getDb()` opens SQLite on first call, sets the pragmas below, wraps `prepare` with the slow-statement log, runs pending migrations, logs `[db] opened size=…` |
+| `services/database.js` | Lazy singleton — `getDb()` opens SQLite on first call, sets the pragmas below, wraps `prepare` with the slow-statement log, runs pending migrations (then truncates the WAL if any ran), logs `[db] opened size=…` |
 | `services/database.js:setDb()` | Allows tests to inject an in-memory `:memory:` database |
 | `services/database.js:initSchema()` | Wrapper around `runMigrations()` for backward compatibility with test setup |
 | `services/migrator.js` | Reads `migrations/*.js`, runs pending `up()` in transactions, tracks in `schema_migrations` |
@@ -220,12 +223,12 @@ Primary-key lookup; the route compares `token_version` to the JWT's `tv`.
 
 ```sql
 -- Add new stories (in a transaction)
-INSERT OR REPLACE INTO stories (id, by, descendants, kids, score, time, title, url, updated)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT OR REPLACE INTO stories (id, by, descendants, score, time, title, url, updated)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 
 -- Refresh a story (in a transaction): rewrite it only if something changed ...
-UPDATE stories SET descendants = @descendants, kids = COALESCE(@kids, kids), score = @score, updated = @now
-WHERE id = @id AND (descendants IS NOT @descendants OR score IS NOT @score OR (@kids IS NOT NULL AND kids IS NOT @kids))
+UPDATE stories SET descendants = @descendants, score = @score, updated = @now
+WHERE id = @id AND (descendants IS NOT @descendants OR score IS NOT @score)
 -- ... otherwise only move its refresh time
 UPDATE stories SET updated = ? WHERE id = ?
 ```

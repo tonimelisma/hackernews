@@ -95,6 +95,17 @@ describe("services/database", () => {
       expect(pragma("foreign_keys")).toBe(1);
     });
 
+    // A migration that rewrites the stories table grows the WAL to most of the
+    // database's size, and SQLite keeps the file at its largest size until told.
+    // Validates: HN-082
+    it("truncates the WAL after applying migrations", () => {
+      const { getDb } = require("../../services/database");
+      getDb();
+      expect(fs.statSync(`${process.env.SQLITE_PATH}-wal`).size).toBe(0);
+      const lines = logSpy.mock.calls.map((c) => c[0]);
+      expect(lines).toContainEqual(expect.stringMatching(/^\[db\] migrations applied=\d+ walTruncated=[1-9]\d*KB in \d+ ms$/));
+    });
+
     // Validates: HN-077, HN-079
     it("times every statement and logs the database's size once at open", () => {
       const { getDb, slowQueryCount } = require("../../services/database");

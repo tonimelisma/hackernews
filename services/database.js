@@ -1,4 +1,5 @@
 const Database = require("better-sqlite3");
+const fs = require("fs");
 const path = require("path");
 const { runMigrations } = require("./migrator");
 const { instrumentSlowQueries } = require("../util/slowQueries");
@@ -27,8 +28,19 @@ const getDb = () => {
     db = new Database(dbPath);
     for (const pragma of PRAGMAS) db.pragma(pragma);
     slowQueries = instrumentSlowQueries(db);
-    runMigrations(db);
+    const applied = runMigrations(db);
     const pageSize = db.pragma("page_size", { simple: true });
+    if (applied > 0) {
+      // A migration that rewrites a table grows the WAL to most of the database's size, and
+      // SQLite keeps the file at its largest size; give the space back on the volume.
+      const start = performance.now();
+      const walBytes = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      console.log(
+        `[db] migrations applied=${applied} walTruncated=${Math.round(walBytes / 1024)}KB ` +
+        `in ${Math.round(performance.now() - start)} ms`
+      );
+    }
     const pages = db.pragma("page_count", { simple: true });
     const free = db.pragma("freelist_count", { simple: true });
     console.log(

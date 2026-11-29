@@ -154,14 +154,15 @@ describe("services/hackernews", () => {
 
       const { getDb } = require("../../services/database");
       const row = getDb().prepare("SELECT * FROM stories WHERE id = ?").get(500);
-      expect(row).toBeDefined();
-      expect(row.title).toBe("New Story");
-      expect(row.by).toBe("author");
-      expect(row.time).toBe(1609459200 * 1000);
+      // The API's comment ids (`kids`) are not stored: nothing reads them.
+      expect(row).toEqual({
+        id: 500, by: "author", descendants: 10, score: 100, time: 1609459200 * 1000,
+        title: "New Story", url: "https://example.com", updated: expect.any(Number),
+      });
     });
 
     // Validates: HN-008, HN-030
-    it("handles stories with undefined kids/url fields", async () => {
+    it("handles stories with no url field", async () => {
       const mockStory = {
         id: 501,
         by: "author",
@@ -180,7 +181,6 @@ describe("services/hackernews", () => {
       const row = getDb().prepare("SELECT * FROM stories WHERE id = ?").get(501);
       expect(row).toBeDefined();
       expect(row.title).toBe("No URL Story");
-      expect(row.kids).toBeNull();
       expect(row.url).toBeNull();
     });
 
@@ -309,29 +309,28 @@ describe("services/hackernews", () => {
     });
 
     // Most refreshed stories (above all the week- and month-old ones) come back
-    // unchanged; rewriting their score, comment count and comment ids rewrote the
-    // row and its score-index entry every cycle for nothing.
+    // unchanged; rewriting their score and comment count rewrote the row and its
+    // score-index entry every cycle for nothing.
     // Validates: HN-080
     it("only marks an unchanged story refreshed, without rewriting its data", async () => {
       const { getDb } = require("../../services/database");
       const database = getDb();
       const long = Date.now() - 49 * 60 * 60 * 1000;
       seedStory({ id: 920, score: 50, descendants: 5, updated: long });
-      database.prepare("UPDATE stories SET kids = '[1,2]' WHERE id = 920").run();
       database.exec(`
         CREATE TEMP TABLE rewrites (id INTEGER);
-        CREATE TEMP TRIGGER story_rewrite AFTER UPDATE OF score, descendants, kids ON main.stories
+        CREATE TEMP TRIGGER story_rewrite AFTER UPDATE OF score, descendants ON main.stories
         BEGIN INSERT INTO rewrites VALUES (new.id); END;
       `);
       try {
         axios.get.mockResolvedValueOnce({ data: { id: 920, score: 50, descendants: 5, kids: [1, 2] } });
         expect(await hackernews.updateStories([920])).toEqual({ requested: 1, fetched: 1, changed: 0, unchanged: 1 });
         expect(database.prepare("SELECT count(*) c FROM rewrites").get().c).toBe(0);
-        const row = database.prepare("SELECT score, descendants, kids, updated FROM stories WHERE id = 920").get();
-        expect(row).toEqual({ score: 50, descendants: 5, kids: "[1,2]", updated: expect.any(Number) });
+        const row = database.prepare("SELECT score, descendants, updated FROM stories WHERE id = 920").get();
+        expect(row).toEqual({ score: 50, descendants: 5, updated: expect.any(Number) });
         expect(row.updated).toBeGreaterThan(long);
 
-        axios.get.mockResolvedValueOnce({ data: { id: 920, score: 51, descendants: 5, kids: [1, 2] } });
+        axios.get.mockResolvedValueOnce({ data: { id: 920, score: 51, descendants: 5, kids: [1, 2, 3] } });
         expect(await hackernews.updateStories([920])).toEqual({ requested: 1, fetched: 1, changed: 1, unchanged: 0 });
         expect(database.prepare("SELECT count(*) c FROM rewrites").get().c).toBe(1);
       } finally {

@@ -25,6 +25,7 @@ const loadMigrationFiles = () => {
   });
 };
 
+// Applies pending migrations in order, each in its own transaction; returns how many ran.
 const runMigrations = (db) => {
   ensureMigrationsTable(db);
   const migrations = loadMigrationFiles();
@@ -32,8 +33,10 @@ const runMigrations = (db) => {
     db.prepare("SELECT version FROM schema_migrations").all().map(r => r.version)
   );
 
+  let count = 0;
   for (const migration of migrations) {
     if (!applied.has(migration.version)) {
+      count++;
       const start = performance.now();
       db.transaction(() => {
         migration.up(db);
@@ -44,6 +47,7 @@ const runMigrations = (db) => {
       console.log(`Migration ${migration.name} applied in ${Math.round(performance.now() - start)} ms`);
     }
   }
+  return count;
 };
 
 const rollbackMigration = (db) => {

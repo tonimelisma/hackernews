@@ -128,6 +128,46 @@ describe("services/migrator", () => {
     });
   });
 
+  // Migration 005 drops stories.kids, the API's comment ids, which nothing reads.
+  // It came before score, time, title and url in every row, so reading those
+  // walked its overflow pages for stories with many comments.
+  describe("migration 005 (drop stories.kids)", () => {
+    const latestVersion = () => db.prepare("SELECT max(version) v FROM schema_migrations").get().v;
+    const storyColumns = () => db.prepare("PRAGMA table_info(stories)").all().map((c) => c.name);
+
+    // Validates: HN-081
+    it("leaves stories without the kids column", () => {
+      runMigrations(db);
+      expect(storyColumns()).toEqual(["id", "by", "descendants", "score", "time", "title", "url", "updated"]);
+    });
+
+    // Validates: HN-035, HN-081
+    it("keeps every story and its other values", () => {
+      runMigrations(db);
+      while (latestVersion() > 4) rollbackMigration(db);
+      const ins = db.prepare(
+        "INSERT INTO stories (id, by, descendants, kids, score, time, title, url, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      );
+      for (let id = 1; id <= 50; id++) {
+        ins.run(id, `u${id}`, id, JSON.stringify(Array.from({ length: id * 20 }, (_, k) => k)), id * 3, id * 1000, `t${id}`, null, id);
+      }
+      runMigrations(db);
+      expect(db.prepare("SELECT count(*) c FROM stories").get().c).toBe(50);
+      expect(db.prepare("SELECT * FROM stories WHERE id = 50").get()).toEqual({
+        id: 50, by: "u50", descendants: 50, score: 150, time: 50000, title: "t50", url: null, updated: 50,
+      });
+    });
+
+    // Validates: HN-036
+    it("rolls back to a stories table with an empty kids column", () => {
+      runMigrations(db);
+      db.prepare("INSERT INTO stories (id, score, time, updated) VALUES (1, 5, 1000, 1000)").run();
+      while (latestVersion() > 4) rollbackMigration(db);
+      expect(storyColumns()).toContain("kids");
+      expect(db.prepare("SELECT kids FROM stories WHERE id = 1").get()).toEqual({ kids: null });
+    });
+  });
+
   // Migration 003 adds local-password columns to an existing users table. The
   // production row predates it, so existing users and their hidden history must
   // survive untouched with no password and token version 0.
