@@ -19,13 +19,14 @@ describe("services/database", () => {
     });
   });
 
-  describe("initSchema", () => {
+  describe("runMigrations on a fresh database", () => {
     // Validates: HN-035
     it("creates stories, users, hidden, and schema_migrations tables", () => {
-      const { setDb, initSchema } = require("../../services/database");
+      const { setDb } = require("../../services/database");
+      const { runMigrations } = require("../../services/migrator");
       const memDb = new Database(":memory:");
       setDb(memDb);
-      initSchema(memDb);
+      runMigrations(memDb);
 
       const tables = memDb.prepare(
         "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
@@ -40,10 +41,11 @@ describe("services/database", () => {
 
     // Validates: HN-007, HN-035
     it("creates required indexes", () => {
-      const { setDb, initSchema } = require("../../services/database");
+      const { setDb } = require("../../services/database");
+      const { runMigrations } = require("../../services/migrator");
       const memDb = new Database(":memory:");
       setDb(memDb);
-      initSchema(memDb);
+      runMigrations(memDb);
 
       const indexes = memDb.prepare(
         "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%' ORDER BY name"
@@ -55,11 +57,12 @@ describe("services/database", () => {
 
     // Validates: HN-035
     it("is idempotent (can run twice)", () => {
-      const { setDb, initSchema } = require("../../services/database");
+      const { setDb } = require("../../services/database");
+      const { runMigrations } = require("../../services/migrator");
       const memDb = new Database(":memory:");
       setDb(memDb);
-      initSchema(memDb);
-      initSchema(memDb); // should not throw
+      runMigrations(memDb);
+      runMigrations(memDb); // should not throw
       memDb.close();
     });
   });

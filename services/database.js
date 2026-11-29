@@ -55,10 +55,6 @@ const setDb = (newDb) => {
   db = newDb;
 };
 
-const initSchema = (database) => {
-  runMigrations(database);
-};
-
 const slowQueryCount = () => slowQueries.slowCount;
 
-module.exports = { getDb, setDb, initSchema, slowQueryCount };
+module.exports = { getDb, setDb, slowQueryCount };

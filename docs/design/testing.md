@@ -19,11 +19,11 @@ npm test && cd hackernews-frontend && npm test && cd ..
 
 | File | Type | Tests | What it covers |
 |------|------|-------|----------------|
-| `tests/unit/middleware.test.js` | Unit | 3 | `unknownEndpoint` (404), `errorHandler` (500 + next) |
+| `tests/unit/middleware.test.js` | Unit | 4 | `unknownEndpoint` (404), `errorHandler` (generic 500 body, a 4xx kept as `bad request`, logs the error) |
 | `tests/unit/config.test.js` | Unit | 1 | `limitResults` constant |
-| `tests/unit/hackernewsService.test.js` | Unit+DB | 20 | HN API functions (axios mocked), SQLite operations, ctx tracking, updateStories summary (fetched/changed/unchanged), an unchanged story only gets its refresh time (a temp trigger counts rewrites), deleted stories' null score, getAllStoryIds dedup |
-| `tests/unit/database.test.js` | Unit | 7 | getDb/setDb, initSchema creates tables/indexes/schema_migrations, idempotent schema init; on a temp file: the production pragmas, WAL truncated after migrations, statements timed, `[db] opened` line |
-| `tests/unit/dbLogger.test.js` | Unit | 12 | createDbContext: counters, read/write, L1/MISS cache, per-table breakdown |
+| `tests/unit/hackernewsService.test.js` | Unit+DB | 20 | HN API functions (axios mocked): compact JSON with a 10 s timeout on every request, one summary line for failed items; SQLite operations, ctx tracking, updateStories summary (fetched/changed/unchanged), an unchanged story only gets its refresh time (a temp trigger counts rewrites), deleted stories' null score, getAllStoryIds dedup |
+| `tests/unit/database.test.js` | Unit | 7 | getDb/setDb, runMigrations creates tables/indexes/schema_migrations, idempotent; on a temp file: the production pragmas, WAL truncated after migrations, statements timed, `[db] opened` line |
+| `tests/unit/dbLogger.test.js` | Unit | 5 | createDbContext: read/write totals across tables, default count, the exact `[db]` line |
 | `tests/unit/slowQueries.test.js` | Unit | 7 | Statements over 200 ms logged with time, rows and plan (fake clock); `run`/`get`/`all` timed; once a minute per SQL, five lines a minute, suppressed count, old entries forgotten; SQL flattened and truncated |
 | `tests/unit/metrics.test.js` | Unit | 5 | `[resources]` line from injected `resourceUsage`/`memoryUsage` (512-byte blocks, µs CPU, deltas), slow-query count per window; `[http]` p50/p95/max per route, bounded samples, unmatched paths grouped as `404` |
 | `tests/unit/migrator.test.js` | Unit | 21 | ensureMigrationsTable, runMigrations (order, skip, auto-create, tables, timestamps, duration logged), migration 002 sqlite_stat1, migration 003 adds password columns while preserving existing users/hidden and rolls back cleanly, migration 004 leaves exactly the score and `(time, score, updated)` indexes, keeps stories, rolls back; migration 005 drops `kids`, keeps every story's other values, rolls back to an empty column; rollback, status |
@@ -31,11 +31,11 @@ npm test && cd hackernews-frontend && npm test && cd ..
 | `tests/unit/compose.test.js` | Unit | 12 | Local compose runs the published image under the runtime contract (no build, uid 1000, no capabilities, health check of `/healthz` in both compose files and the smoke test, timeout ≥ 10 s, capped logs); CI builds amd64 + arm64 natively, smoke-tests every image before release, tags `:<sha>` + `:latest` with provenance + SBOM, signs and verifies with cosign, publishes only from main; no workflow uses ssh/scp, dispatch triggers, secrets beyond `GITHUB_TOKEN`, or actions outside `actions/` `docker/` `sigstore/`; `id-token` only in `release`; every action SHA-pinned |
 | `tests/unit/cloudSetup.test.js` | Unit | 6 | Dependabot never proposes a Node major alone; `.claude/settings.json` runs `scripts/cloud-setup.sh` at SessionStart (timeout ≤ 600 s); the script is a silent no-op unless `CLAUDE_CODE_REMOTE=true`; `.node-version` matches CI and the Dockerfile; `seed-preview.js` refuses the real DB and seeds millisecond story times the Day query returns |
 | `tests/unit/auth.test.js` | Unit | 26 | scrypt hash format/default params, verify correct/wrong/tampered/malformed, per-hash salt, username and new-password validation |
-| `tests/integration/storyService.test.js` | Integration | 27 | storyService queries, getHidden dedup, upsertHidden never creates users, query caps, hiddenIds mutation guard, the plan of every timespan as `getStories` runs it (captured with `queryPlansDuring`), paging a time window with hidden stories |
-| `tests/integration/api.test.js` | Integration | 52 | Full HTTP request/response via supertest: local-password login (success, wrong password, unknown user, no-password user, 400 validation incl. old HN payload, no credential logging, per-IP rate limit), sessions (pre-migration cookie stays valid, cookie upgraded to `tv`, simultaneous sessions, revoke-sessions, deleted user), `/healthz` (200 with no statement run, 503 with the database closed), `/api` request timing |
+| `tests/integration/storyService.test.js` | Integration | 26 | storyService queries, upsertHidden never creates users, query caps, hiddenIds mutation guard, the plan of every timespan as `getStories` runs it (captured with `queryPlansDuring`), paging a time window with hidden stories |
+| `tests/integration/api.test.js` | Integration | 53 | Full HTTP request/response via supertest: local-password login (success, wrong password, unknown user, no-password user, 400 validation incl. old HN payload, no credential logging, per-IP rate limit), sessions (pre-migration cookie stays valid, cookie upgraded to `tv`, simultaneous sessions, revoke-sessions, deleted user), `/healthz` (200 with no statement run, 503 with the database closed), `/api` request timing |
 | `tests/integration/users.test.js` | Integration | 24 | userService, `auth.verifyCredentials`, and the `scripts/users.js` CLI (`list`, `add`, `set-password` keeps sessions + history, `revoke-sessions`, validation and usage errors) via its exported `run()` |
-| `tests/integration/worker.test.js` | Integration | 15 | syncOnce() direct tests, compound staleness queries, batch limits, no ANALYZE or VACUUM, the staleness plan reads only the covering index, the `[job]` line, utility functions, empty getAllStoryIds |
-| **Total** | | **244** | |
+| `tests/integration/worker.test.js` | Integration | 17 | syncOnce() direct tests, compound staleness queries, batch limits, no ANALYZE or VACUUM, the staleness plan reads only the covering index, the `[job]` line, `startWorker()` (start and interval, no overlap, recovery after a throw, stop), utility functions, empty getAllStoryIds |
+| **Total** | | **240** | |
 
 ### Frontend (Vitest + React Testing Library)
 
@@ -64,14 +64,15 @@ Backend tests use `better-sqlite3` with `:memory:` databases instead of disk-bas
 ```js
 // tests/setup.js
 const Database = require("better-sqlite3");
-const { setDb, initSchema } = require("../services/database");
+const { setDb } = require("../services/database");
+const { runMigrations } = require("../services/migrator");
 
 const connect = async () => {
   jest.spyOn(console, "log").mockImplementation(() => {});
   jest.spyOn(console, "error").mockImplementation(() => {});
   const db = new Database(":memory:");
   setDb(db);
-  initSchema(db);
+  runMigrations(db);
 };
 
 const clearDatabase = async () => {
@@ -117,7 +118,7 @@ Auth uses `jose` (pure-JS, works on all modern Node versions), so the API tests 
 
 ### Worker Testing Strategy
 
-`worker.js` exports `syncOnce()` (a single sync cycle) and guards `main()` with `require.main === module`. Tests import `syncOnce()` directly and mock `services/hackernews` to verify bootstrap, incremental sync, and score update logic. Stale-story detection tests seed the SQLite database directly and verify that queries return the correct results.
+`worker.js` exports `syncOnce()` (a single sync cycle) and `startWorker()` (the loop `bin/www` starts). `startWorker()` is tested with Jest fake timers and an injected `sync`: a cycle at start and per interval, no overlap, recovery after a throw, `stop()`. Tests import `syncOnce()` directly and mock `services/hackernews` to verify bootstrap, incremental sync, and score update logic. Stale-story detection tests seed the SQLite database directly and verify that queries return the correct results.
 
 ## Mock Strategy
 
@@ -167,7 +168,6 @@ CI uploads coverage artifacts (14-day retention) via `actions/upload-artifact` (
 | `storyService.test.js` | "returns empty array when user does not exist" | `getHidden` null pointer crash |
 | `api.test.js` | "returns 400 for overlong username" | No length limit on username |
 | `api.test.js` | "returns 400 for unsanitary username" | Overly restrictive username validation |
-| `storyService.test.js` | "deduplicates concurrent getHidden calls for same user" | Race condition: simultaneous requests doubled reads |
 | `App.test.jsx` | "disables login button while login is in flight" | Double login POST from rapid button clicks |
 | `App.test.jsx` | "re-fetches stories after login" | Stories not reflecting server-side hidden filtering after login |
 | `App.test.jsx` | "waits for login state before fetching stories" | Articles loading before `/me` resolves and showing the wrong logged-out state |
@@ -182,6 +182,10 @@ CI uploads coverage artifacts (14-day retention) via `actions/upload-artifact` (
 | `dockerfile.test.js` | "gives /data to the node user and runs as node" | Fresh volume root-owned: app crashed as uid 1000 with `SQLITE_READONLY_DIRECTORY` (2026-11-21) |
 | `compose.test.js` | "gives the health check at least 10 s before timing out" | Healthy app marked unhealthy: 3 × 5 s timeouts under disk contention (2026-09-29) |
 | `compose.test.js` | "caps container log size" | Unbounded json-file container logs (42 MB after four weeks) |
+| `hackernewsService.test.js` | "asks for compact JSON with a timeout on every request" | A request with no timeout could stall the sync for good; `?print=pretty` inflated every response |
+| `hackernewsService.test.js` | "logs one line for all the items that failed" | An HN outage logged one full axios error object per item |
+| `worker.test.js` | "skips a cycle while the previous one still runs, and logs it" | `setInterval` started a new cycle every 15 minutes even while the last one hung |
+| `api.test.js` | "returns 400 for a malformed JSON body" / `middleware.test.js` "responds 500 with a generic message, not the internal one" | A malformed body answered 500 with the parser's message; internal messages reached clients |
 | `hackernewsService.test.js` | "stores a deleted or flagged story's missing score as null" | Worker `updateStories` mishandling deleted/flagged stories with no score |
 | `storyService.test.js` | "plans every timespan on its index, reading story rows only for the page returned" | The health check's "Day, limit 1" read every story row of the last day (2026-11-29) |
 | `worker.test.js` | "runs neither ANALYZE nor VACUUM" / "finds stale stories from the (time, score, updated) index alone" | Idle disk reads: `ANALYZE` read every index each cycle and stat4 flipped the staleness query onto a non-covering index (2026-11-29) |

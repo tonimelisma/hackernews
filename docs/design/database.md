@@ -132,7 +132,6 @@ every cycle, and its estimates are what flipped the staleness plan. `VACUUM` doe
 |-----------|----------|
 | `services/database.js` | Lazy singleton — `getDb()` opens SQLite on first call, sets the pragmas below, wraps `prepare` with the slow-statement log, runs pending migrations (then truncates the WAL if any ran), logs `[db] opened size=…` |
 | `services/database.js:setDb()` | Allows tests to inject an in-memory `:memory:` database |
-| `services/database.js:initSchema()` | Wrapper around `runMigrations()` for backward compatibility with test setup |
 | `services/migrator.js` | Reads `migrations/*.js`, runs pending `up()` in transactions, tracks in `schema_migrations` |
 | `scripts/migrate.js` | CLI: `node scripts/migrate.js [up\|rollback\|status]` |
 | `scripts/users.js` | CLI: `node scripts/users.js [list\|add\|set-password\|revoke-sessions]` (opens the DB via `getDb()`, so pending migrations run first) |
@@ -181,7 +180,7 @@ This single query replaces the previous Firestore approach which required: L1 ch
 SELECT story_id FROM hidden WHERE username = ?
 ```
 
-Concurrent requests for the same user are deduplicated via an in-flight promise (`hiddenPending`); no TTL cache.
+A primary-key range read; better-sqlite3 is synchronous, so there is nothing in flight to share between concurrent requests and no cache.
 
 ### Worker — stale story detection
 
