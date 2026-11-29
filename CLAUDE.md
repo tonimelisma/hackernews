@@ -17,6 +17,12 @@ signed multi-arch container image (`ghcr.io/tonimelisma/hackernews`). Architectu
   decisions that block nothing: take the next step.
 - Stop only when nothing can move forward without the user, or when what blocks you is
   deliberately protected (a permission, a ruleset, a secret). Then say exactly what is needed.
+- Waiting is never a reason to end a turn. An increment's turn ends when it is merged, released
+  and reported (Increment lifecycle, step 7), or blocked as above. Wait for CI, a release or a
+  long run with a command that blocks until it finishes (`script/stage pre-merge <PR>`,
+  `script/stage post-merge <PR>`): in the foreground, or as a background task whose exit resumes
+  the session. Never end the turn and count on a GitHub notification to wake you: one can be lost,
+  and then nothing resumes the work until the user asks.
 - Still confirm destructive or irreversible actions outside the normal flow (deleting data,
   rewriting history, changing settings); the normal flow (branch, commit, PR, merge, release) is
   not one of them.
@@ -150,7 +156,8 @@ of merged PRs. That information belongs in the PR and its comments.
 - Every change lands through a PR whose body fills `.github/pull_request_template.md`. CI checks
   the body, and that a PR titled `fix...` changes a test.
 - `CI gate` is the one required check: a job that needs every other job. Wait for it
-  (`script/stage pre-merge <PR>`), and fix every failure; never bypass it.
+  (`script/stage pre-merge <PR>`), and fix every failure; never bypass it. Editing the PR body
+  re-runs CI (the `edited` trigger), so run `pre-merge` after the last edit, then merge at once.
 - Squash-merge as soon as `CI gate` is green, without asking: in a cloud session with
   `gh api -X PUT repos/<owner>/<repo>/pulls/<N>/merge -f merge_method=squash -f sha=<head sha>`
   (`script/stage post-merge <PR>` does this); locally with `gh pr merge --auto --squash`.
