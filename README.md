@@ -46,6 +46,20 @@ npm run watch
 cd hackernews-frontend && npm start
 ```
 
+## Health check
+
+`GET /healthz` returns `200 {"status":"ok"}` while the process is up and its database connection
+is open (`503` otherwise). It runs no database statement, so it answers in about a millisecond
+however busy the disk is. Point the container health check and outside uptime checks at it:
+
+```bash
+wget --spider -q http://localhost:3000/healthz
+```
+
+The app logs a `[resources]` line every minute (disk bytes read and written, CPU, major page
+faults, memory) and an `[http]` line with API response times; see
+[docs/architecture.md](docs/architecture.md#observability).
+
 ## Testing
 
 ```bash

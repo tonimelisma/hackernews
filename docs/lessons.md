@@ -12,9 +12,18 @@ that became an ADR or a test are removed from here.
 - Anything `services/*` loads from disk at runtime must be in the final image. Check
   `schema_migrations` after a release, not just that the app boots
   ([ADR 0006](adr/0006-versioned-migrations-on-startup.md)).
-- With a time filter, a sort on another column and a LIMIT, accurate statistics matter more than
-  more indexes. Profile with `process.hrtime.bigint()` around `stmt.all()` and
-  `EXPLAIN QUERY PLAN`, not wall time ([ADR 0005](adr/0005-query-planner-statistics-and-index-hints.md)).
+- With a time filter, a sort on another column and a LIMIT, put the sort column in the time
+  index and read rows only for the page (`id IN (SELECT id … LIMIT ?)`); force the index rather
+  than trust statistics: `sqlite_stat4` samples moved a covered query onto a non-covering index
+  that read 20× more. Profile with `EXPLAIN QUERY PLAN` and bytes read from a cold cache
+  (`posix_fadvise(DONTNEED)` on the database file, then `/proc/self/io`), not wall time on a warm
+  one ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)).
+- better-sqlite3 binds `?`, `@name`, `:name` and `$name`, not numbered `?NNN`: an `UPDATE … ?1`
+  silently matched nothing.
+- better-sqlite3 opens connections with a 16 MiB page cache (`-16000`) and `synchronous=NORMAL`
+  in WAL, not SQLite's 2 MB / `FULL`; `services/database.js` sets both explicitly.
+- `process.resourceUsage().fsRead` counts 512-byte blocks fetched from storage, page faults
+  included; `majorPageFault` tells reads caused by memory pressure (binary, swap) from file reads.
 - `stories.time` is milliseconds (`hackernews.js` stores `time * 1000`). Anything that writes
   stories by hand (fixtures, `scripts/seed-preview.js`) must use ms, or the Day page is silently
   empty (HN-072).

@@ -621,4 +621,51 @@ describe("API routes", () => {
       expect(res.status).toBe(404);
     });
   });
+
+  // The host's health check and outside uptime checks: the process answers and its
+  // database connection is open. It reads no pages: a check that ran the Day story
+  // query timed out on a busy disk and Docker marked a slow app unhealthy.
+  describe("GET /healthz", () => {
+    // Validates: HN-074
+    it("answers 200 without running a single database statement", async () => {
+      const database = rawDb();
+      const calls = ["prepare", "exec", "pragma"].map((m) => jest.spyOn(database, m));
+
+      const res = await request(app).get("/healthz");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: "ok" });
+      expect(res.headers["cache-control"]).toBe("no-store");
+      for (const call of calls) expect(call).not.toHaveBeenCalled();
+    });
+
+    // Validates: HN-074
+    it("answers 503 when the database connection is closed", async () => {
+      const { setDb } = require("../../services/database");
+      const database = rawDb();
+      const closed = new (require("better-sqlite3"))(":memory:");
+      closed.close();
+      setDb(closed);
+      try {
+        const res = await request(app).get("/healthz");
+        expect(res.status).toBe(503);
+        expect(res.body).toEqual({ status: "database closed" });
+      } finally {
+        setDb(database);
+      }
+    });
+  });
+
+  describe("request timing", () => {
+    // Validates: HN-076
+    it("records /api responses by method and path, and leaves /healthz out", async () => {
+      const { requestStats } = require("../../util/metrics");
+      requestStats.line(60); // start an empty window
+
+      await request(app).get("/api/v1/stories?timespan=Day&limit=1");
+      await request(app).get("/healthz");
+
+      expect(requestStats.line(60)).toMatch(/^\[http\] window=60s requests=1 .* routes: GET \/api\/v1\/stories n=1 /);
+    });
+  });
 });

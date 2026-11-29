@@ -10,7 +10,7 @@ if (!process.env.SECRET) {
 }
 
 // Initialize database before loading app (which requires services that use getDb)
-const { getDb } = require('../services/database');
+const { getDb, slowQueryCount } = require('../services/database');
 getDb();
 
 const app = require('../app');
@@ -96,6 +96,9 @@ function onListening() {
     ? 'pipe ' + addr
     : 'port ' + addr.port;
   debug('Listening on ' + bind);
+
+  // One [resources] line a minute, plus an [http] line when the API had requests.
+  require('../util/metrics').startMetricsLog({ slowQueryCount });
 
   // scripts/preview.sh serves a seeded throwaway DB and must not sync from HN.
   if (process.env.DISABLE_WORKER === 'true') {

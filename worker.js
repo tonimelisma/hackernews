@@ -3,117 +3,85 @@ const Remote = require("./services/hackernews");
 const { createDbContext } = require("./util/dbLogger");
 
 const WORKER_BATCH_LIMIT = 500;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+// Score refresh tiers: stories posted within `window` and not refreshed for `staleAfter`.
+// Month runs first; the stories it refreshes are no longer stale for the shorter tiers.
+const TIERS = [
+  { name: "month", window: 28 * DAY, staleAfter: 48 * HOUR },
+  { name: "week", window: 7 * DAY, staleAfter: 6 * HOUR },
+  { name: "day", window: DAY, staleAfter: HOUR },
+];
+
+// Forced onto the (time, score, updated) index so it never reads a story row: with stat4
+// samples the planner chose a non-covering index and read every story of the month instead.
+const STALE_SQL = `SELECT id FROM stories INDEXED BY idx_stories_time_score_updated
+  WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?`;
 
 const sleep = time => {
   return new Promise(resolve => setTimeout(resolve, time));
 };
 
-const formatBytes = (bytes, decimals = 2) => {
-  if (bytes === 0) return '0 Bytes';
+const kb = (blocks) => Math.round((blocks * 512) / 1024);
 
-  const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
-
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-};
-
+// One sync cycle: add the stories Hacker News lists that are missing here, refresh the stale
+// ones, and log one [job] line with what it did and what it cost.
 const syncOnce = async () => {
   const ctx = createDbContext();
-  let newCount = 0;
-  let updatedCount = 0;
+  const start = performance.now();
+  const usageBefore = process.resourceUsage();
   const db = getDb();
+  const job = { ids: 0, missing: 0, added: 0, stale: {}, fetched: 0, changed: 0, unchanged: 0 };
 
-  // LOAD LATEST STORIES (new + top + best)
   try {
     const allRemoteIds = await Remote.getAllStoryIds();
-    console.log("fetched %d unique story IDs from HN API", allRemoteIds.length);
-
+    job.ids = allRemoteIds.length;
     if (allRemoteIds.length > 0) {
       const missingIds = await Remote.checkStoryExists(allRemoteIds, ctx);
+      job.missing = missingIds.length;
       if (missingIds.length > 0) {
-        console.log("adding %d new stories", missingIds.length);
-        await Remote.addStories(missingIds, ctx);
-        newCount = missingIds.length;
-      } else {
-        console.log("all stories in local db already");
+        job.added = await Remote.addStories(missingIds, ctx);
       }
     }
   } catch (e) {
     console.error("error loading stories:", e);
   }
 
-  // UPDATE SCORES FOR TRENDING STORIES
   try {
-    const now = Date.now();
-
-    // Monthly: stories from last 28 days, not updated in 48h
-    const monthTimeThreshold = now - 28 * 24 * 60 * 60 * 1000;
-    const monthStaleThreshold = now - 48 * 60 * 60 * 1000;
-    const monthStaleRows = db.prepare(
-      `SELECT id FROM stories WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?`
-    ).all(monthTimeThreshold, monthStaleThreshold, WORKER_BATCH_LIMIT);
-    ctx.read("stories", monthStaleRows.length);
-    const monthStaleIds = monthStaleRows.map(r => r.id);
-    if (monthStaleIds.length > 0) {
-      await Remote.updateStories(monthStaleIds, ctx);
-      updatedCount += monthStaleIds.length;
-    }
-
-    // Weekly: stories from last 7 days, not updated in 6h
-    const weekTimeThreshold = now - 7 * 24 * 60 * 60 * 1000;
-    const weekStaleThreshold = now - 6 * 60 * 60 * 1000;
-    const weekStaleRows = db.prepare(
-      `SELECT id FROM stories WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?`
-    ).all(weekTimeThreshold, weekStaleThreshold, WORKER_BATCH_LIMIT);
-    ctx.read("stories", weekStaleRows.length);
-    const weekStaleIds = weekStaleRows.map(r => r.id);
-    if (weekStaleIds.length > 0) {
-      await Remote.updateStories(weekStaleIds, ctx);
-      updatedCount += weekStaleIds.length;
-    }
-
-    // Daily: stories from last 24h, not updated in 1h
-    const dayTimeThreshold = now - 24 * 60 * 60 * 1000;
-    const dayStaleThreshold = now - 60 * 60 * 1000;
-    const dayStaleRows = db.prepare(
-      `SELECT id FROM stories WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?`
-    ).all(dayTimeThreshold, dayStaleThreshold, WORKER_BATCH_LIMIT);
-    ctx.read("stories", dayStaleRows.length);
-    const dayStaleIds = dayStaleRows.map(r => r.id);
-    if (dayStaleIds.length > 0) {
-      await Remote.updateStories(dayStaleIds, ctx);
-      updatedCount += dayStaleIds.length;
+    const stale = db.prepare(STALE_SQL);
+    for (const tier of TIERS) {
+      const now = Date.now();
+      const ids = stale.all(now - tier.window, now - tier.staleAfter, WORKER_BATCH_LIMIT).map(r => r.id);
+      ctx.read("stories", ids.length);
+      job.stale[tier.name] = ids.length;
+      if (ids.length > 0) {
+        const result = await Remote.updateStories(ids, ctx);
+        job.fetched += result.fetched;
+        job.changed += result.changed;
+        job.unchanged += result.unchanged;
+      }
     }
   } catch (e) {
     console.error("error updating stories:", e);
   }
 
-  // REFRESH QUERY-PLANNER STATISTICS
-  // Keeps sqlite_stat1 accurate as the table grows so the planner keeps choosing
-  // the right index per timespan (see migrations/002-analyze-statistics.js).
-  // Full ANALYZE is ~70ms on 150k rows and synchronous — cheap once per cycle.
-  try {
-    db.exec("ANALYZE");
-  } catch (e) {
-    console.error("error refreshing statistics:", e);
-  }
-
-  const memoryUsage = process.memoryUsage();
-  ctx.log("WORKER sync", {
-    new: newCount,
-    updated: updatedCount,
-    rss: formatBytes(memoryUsage.rss),
-    heap: formatBytes(memoryUsage.heapUsed),
-  });
+  const usage = process.resourceUsage();
+  const stale = TIERS.map(t => `${t.name}:${job.stale[t.name] ?? 0}`).join(",");
+  console.log([
+    "[job] sync",
+    `ids=${job.ids} missing=${job.missing} added=${job.added}`,
+    `stale=${stale} fetched=${job.fetched} changed=${job.changed} unchanged=${job.unchanged}`,
+    `rowsRead=${ctx.reads} rowsWritten=${ctx.writes}`,
+    `ms=${Math.round(performance.now() - start)}`,
+    `fsRead=${kb(usage.fsRead - usageBefore.fsRead)}KB fsWrite=${kb(usage.fsWrite - usageBefore.fsWrite)}KB`,
+    `cpu=${Math.round((usage.userCPUTime + usage.systemCPUTime - usageBefore.userCPUTime - usageBefore.systemCPUTime) / 1000)}ms`,
+  ].join(" "));
 };
 
 const main = async () => {
   try {
     while (true) {
-      console.log("Starting background sync job...");
       await syncOnce();
       await sleep(15 * 60 * 1000);
     }
@@ -126,4 +94,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { main, syncOnce, formatBytes, sleep, WORKER_BATCH_LIMIT };
+module.exports = { main, syncOnce, sleep, WORKER_BATCH_LIMIT };

@@ -23,8 +23,8 @@ CREATE TABLE IF NOT EXISTS stories (
   updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stories_score ON stories(score DESC);
-CREATE INDEX IF NOT EXISTS idx_stories_time ON stories(time DESC);
-CREATE INDEX IF NOT EXISTS idx_stories_time_updated ON stories(time, updated);
+-- migration 004 replaced idx_stories_time (time DESC) and idx_stories_time_updated (time, updated)
+CREATE INDEX idx_stories_time_score_updated ON stories(time, score, updated);
 ```
 
 | Column | Type | Description |
@@ -98,45 +98,52 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 | Index | Columns | Purpose |
 |-------|---------|---------|
-| `idx_stories_score` | `score DESC` | Fast `ORDER BY score DESC` for the broad (Month/Year/All) timespans |
-| `idx_stories_time` | `time DESC` | Fast filtering for the selective (Day/Week) timespans |
-| `idx_stories_time_updated` | `time, updated` | Worker stale-story detection queries |
+| `idx_stories_score` | `score DESC` | `ORDER BY score DESC` for Year and All |
+| `idx_stories_time_score_updated` | `time, score, updated` | Day/Week/Month pages and the worker's staleness query, both from the index alone; a refresh touches one entry, next to the old one |
 | `idx_hidden_username` | `username` | Fast hidden story lookups per user |
 
-## Query-Planner Statistics (ANALYZE)
+## Query plans ([ADR 0011](../adr/0011-read-budget-forced-covering-plans.md))
 
-`getStories` runs `WHERE time > ? ORDER BY score DESC LIMIT 500`. There is no single
-index that satisfies both the time-range filter and the score ordering, so the
-planner must choose: scan `idx_stories_score` top-to-bottom and filter by time
-(no sort, but reads until it collects `LIMIT` matches), **or** range-scan
-`idx_stories_time` for the matching rows then sort them by score (extra sort, but
-reads only matching rows). Which is cheaper depends entirely on how many rows fall
-inside the window — and the planner can only know that if statistics exist.
+`getStories` runs `WHERE time > ? ORDER BY score DESC LIMIT ? OFFSET ?`. No index serves both a
+range on `time` and an order on `score`, so every plan that matters is forced with `INDEXED BY`
+and tested with `EXPLAIN QUERY PLAN`:
 
-**Read path:** `getStories` forces index choice via SQLite `INDEXED BY` hints — the
-frontend is read-only and writes are rare, so we optimize for predictable latency
-over planner heuristics:
+- **Day / Week / Month:** the page's ids come from `idx_stories_time_score_updated` alone: the
+  window is a range of the index, each entry carries the score, and the sort runs over index
+  entries; then only the rows of that page are read by primary key. Before, the time-only index
+  meant reading every story row in the window to learn its score (the health check's "Day, limit
+  1" read about 400 rows).
+- **Year / All:** walk `idx_stories_score` from the top and stop at `LIMIT` matches. Year matches
+  about 89% of rows; a time-index plan reads and sorts the whole window (**14–17 s** measured on
+  prod).
+- **Worker staleness:** `idx_stories_time_score_updated` covers `time > ? AND updated < ?`; with
+  `sqlite_stat4` samples the unforced planner chose the time-only index and read every row of the
+  month (5 MB a cycle on an 87 MB database).
 
-- **Day / Week / Month:** `INDEXED BY idx_stories_time` — range-scan recent
-  rows, sort by score. Avoids pathological `idx_stories_score` scans when
-  high-scored stories fall outside the window (measured **16 s** on prod for Month).
-- **Year / All:** `INDEXED BY idx_stories_score` — Year matches ~89% of rows
-  (136k/153k); forcing the time index reads and sorts the whole window (**14–17 s**
-  on prod). Score index stops at 500 matches.
-
-`ANALYZE` (migration 002, worker refresh) still keeps worker staleness queries
-fast; the hints apply only to `getStories`.
+Nothing runs `ANALYZE` after migration 002: a full `ANALYZE` read every index (12 MB of 87 MB)
+every cycle, and its estimates are what flipped the staleness plan. `VACUUM` does not run either.
 
 ## Connection Management
 
 | Component | Behavior |
 |-----------|----------|
-| `services/database.js` | Lazy singleton — `getDb()` opens SQLite on first call, enables WAL + foreign keys, runs pending migrations |
+| `services/database.js` | Lazy singleton — `getDb()` opens SQLite on first call, sets the pragmas below, wraps `prepare` with the slow-statement log, runs pending migrations, logs `[db] opened size=…` |
 | `services/database.js:setDb()` | Allows tests to inject an in-memory `:memory:` database |
 | `services/database.js:initSchema()` | Wrapper around `runMigrations()` for backward compatibility with test setup |
 | `services/migrator.js` | Reads `migrations/*.js`, runs pending `up()` in transactions, tracks in `schema_migrations` |
 | `scripts/migrate.js` | CLI: `node scripts/migrate.js [up\|rollback\|status]` |
 | `scripts/users.js` | CLI: `node scripts/users.js [list\|add\|set-password\|revoke-sessions]` (opens the DB via `getDb()`, so pending migrations run first) |
+
+### Pragmas (set by `getDb()`)
+
+| Pragma | Value | Why |
+|--------|-------|-----|
+| `journal_mode` | `WAL` | readers never wait for the worker's writes |
+| `synchronous` | `NORMAL` | safe with WAL; one fsync per checkpoint, not per commit |
+| `cache_size` | `-16384` (16 MiB) | holds the working set between requests: the recent part of the time index, recent story rows, the top of the score index |
+| `mmap_size` | `0` | mapped pages are evicted with the OS file cache; the private cache is what keeps pages |
+| `temp_store` | `MEMORY` | sorts (at most a month of index entries) never touch a temp file |
+| `foreign_keys` | `ON` | |
 
 ## Query Patterns
 
@@ -145,18 +152,20 @@ fast; the hints apply only to `getStories`.
 Single SQL query handles everything:
 
 ```sql
--- Time-filtered with hidden exclusion (INDEXED BY idx_stories_time)
+-- Day / Week / Month: the page from the index, then its rows
 SELECT id, by, descendants, score, time, title, url
-FROM stories INDEXED BY idx_stories_time
-WHERE time > ?
-  AND id NOT IN (...)
+FROM stories
+WHERE id IN (
+  SELECT id FROM stories INDEXED BY idx_stories_time_score_updated
+  WHERE time > ? AND id NOT IN (...)
+  ORDER BY score DESC
+  LIMIT ? OFFSET ?)
 ORDER BY score DESC
-LIMIT ? OFFSET ?
 
--- "All" timespan (INDEXED BY idx_stories_score)
+-- Year (with time > ?) and All (without)
 SELECT id, by, descendants, score, time, title, url
 FROM stories INDEXED BY idx_stories_score
-WHERE id NOT IN (...)
+WHERE time > ? AND id NOT IN (...)
 ORDER BY score DESC
 LIMIT ? OFFSET ?
 ```
@@ -174,7 +183,8 @@ Concurrent requests for the same user are deduplicated via an in-flight promise 
 ### Worker — stale story detection
 
 ```sql
-SELECT id FROM stories WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?
+SELECT id FROM stories INDEXED BY idx_stories_time_score_updated
+WHERE time > ? AND updated < ? ORDER BY updated ASC LIMIT ?
 ```
 
 Runs every 15 minutes with three staleness tiers:
@@ -213,8 +223,11 @@ Primary-key lookup; the route compares `token_version` to the JWT's `tv`.
 INSERT OR REPLACE INTO stories (id, by, descendants, kids, score, time, title, url, updated)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 
--- Update existing story scores (in a transaction)
-UPDATE stories SET score = ?, descendants = ?, updated = ? WHERE id = ?
+-- Refresh a story (in a transaction): rewrite it only if something changed ...
+UPDATE stories SET descendants = @descendants, kids = COALESCE(@kids, kids), score = @score, updated = @now
+WHERE id = @id AND (descendants IS NOT @descendants OR score IS NOT @score OR (@kids IS NOT NULL AND kids IS NOT @kids))
+-- ... otherwise only move its refresh time
+UPDATE stories SET updated = ? WHERE id = ?
 ```
 
 All bulk operations use SQLite transactions for atomicity and performance.

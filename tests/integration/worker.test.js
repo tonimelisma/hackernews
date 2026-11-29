@@ -3,7 +3,7 @@ const db = require("../setup");
 jest.mock("../../services/hackernews");
 const Remote = require("../../services/hackernews");
 
-const { syncOnce, formatBytes, sleep, WORKER_BATCH_LIMIT } = require("../../worker");
+const { syncOnce, sleep, WORKER_BATCH_LIMIT } = require("../../worker");
 
 beforeAll(async () => await db.connect());
 afterEach(async () => {
@@ -98,8 +98,8 @@ describe("syncOnce()", () => {
     Remote.checkStoryExists.mockReset();
     Remote.addStories.mockReset();
     Remote.updateStories.mockReset();
-    Remote.addStories.mockResolvedValue();
-    Remote.updateStories.mockResolvedValue([]);
+    Remote.addStories.mockImplementation(async (ids) => ids.length);
+    Remote.updateStories.mockImplementation(async (ids) => ({ requested: ids.length, fetched: ids.length, changed: ids.length, unchanged: 0 }));
   });
 
   // Validates: HN-030
@@ -207,40 +207,60 @@ describe("syncOnce()", () => {
     expect(Remote.addStories).not.toHaveBeenCalled();
   });
 
-  // Regression: the worker must refresh query-planner statistics each cycle so
-  // sqlite_stat1 stays accurate as the table grows and the "Day" query keeps
-  // using idx_stories_time instead of a full idx_stories_score scan.
+  // A full ANALYZE read every index of the database every 15 minutes (12 MB of a
+  // 90 MB database, measured), evicting the pages the requests need; with stat4
+  // samples it also flipped the staleness query below onto a plan that read
+  // ~11,000 story rows (5 MB) per cycle. Plans that matter are forced instead.
   // Validates: HN-032
-  it("refreshes query-planner statistics (ANALYZE) at the end of a cycle", async () => {
+  it("runs neither ANALYZE nor VACUUM", async () => {
     for (let i = 1; i <= 50; i++) seedStory({ id: i, score: i, time: Date.now() });
     const { getDb } = require("../../services/database");
-    // Drop stats seeded by migration 002 to prove the worker regenerates them.
-    getDb().exec("DROP TABLE IF EXISTS sqlite_stat1");
-
+    const exec = jest.spyOn(getDb(), "exec");
     Remote.getAllStoryIds.mockResolvedValue([]);
 
+    const plans = await db.queryPlansDuring(() => syncOnce());
+
+    const statements = [...exec.mock.calls.map(c => c[0]), ...plans.map(p => p.sql)];
+    expect(statements.filter(sql => /\b(ANALYZE|VACUUM)\b/i.test(sql))).toEqual([]);
+  });
+
+  // Validates: HN-007, HN-031
+  it("finds stale stories from the (time, score, updated) index alone", async () => {
+    const now = Date.now();
+    for (let i = 1; i <= 300; i++) {
+      seedStory({ id: i, time: now - i * 2 * 60 * 60 * 1000, updated: now - (i % 60) * 60 * 60 * 1000 });
+    }
+    Remote.getAllStoryIds.mockResolvedValue([]);
+
+    const plans = (await db.queryPlansDuring(() => syncOnce())).filter(p => /updated < \?/.test(p.sql));
+
+    expect(plans).toHaveLength(3);
+    for (const { plan } of plans) {
+      expect(plan).toMatch(/^SEARCH stories USING COVERING INDEX idx_stories_time_score_updated \(time>\?\)/);
+    }
+  });
+
+  // Validates: HN-078
+  it("logs one [job] line per cycle with what it did, rows read and written, time and disk use", async () => {
+    const now = Date.now();
+    seedStory({ id: 1, time: now - 2 * 60 * 60 * 1000, updated: now - 2 * 60 * 60 * 1000 }); // stale for Day
+    seedStory({ id: 2, time: now - 3 * 24 * 60 * 60 * 1000, updated: now - 7 * 60 * 60 * 1000 }); // stale for Week
+    Remote.getAllStoryIds.mockResolvedValue([1, 2, 3]);
+    Remote.checkStoryExists.mockResolvedValue([3]);
+    Remote.updateStories.mockImplementation(async (ids) => ({ requested: ids.length, fetched: ids.length, changed: 0, unchanged: ids.length }));
+
+    const log = jest.spyOn(console, "log").mockImplementation(() => {});
     await syncOnce();
 
-    const statTable = getDb().prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'"
-    ).all();
-    expect(statTable).toHaveLength(1);
-    const storiesStat = getDb().prepare(
-      "SELECT count(*) c FROM sqlite_stat1 WHERE tbl = 'stories'"
-    ).get();
-    expect(storiesStat.c).toBeGreaterThan(0);
+    const lines = log.mock.calls.map(c => c[0]).filter(l => typeof l === "string" && l.startsWith("[job]"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(
+      /^\[job\] sync ids=3 missing=1 added=1 stale=month:0,week:1,day:1 fetched=2 changed=0 unchanged=2 rowsRead=2 rowsWritten=0 ms=\d+ fsRead=\d+KB fsWrite=\d+KB cpu=\d+ms$/
+    );
   });
 });
 
 describe("utility functions", () => {
-  // Validates: HN-038
-  it("formatBytes formats correctly", () => {
-    expect(formatBytes(0)).toBe("0 Bytes");
-    expect(formatBytes(1024)).toBe("1 KB");
-    expect(formatBytes(1048576)).toBe("1 MB");
-    expect(formatBytes(1536)).toBe("1.5 KB");
-  });
-
   // Validates: HN-030
   it("sleep resolves after delay", async () => {
     jest.useFakeTimers();

@@ -136,18 +136,6 @@ describe("util/dbLogger", () => {
   });
 
   // Validates: HN-038
-  it("query() emits [db-query] tagged inline log", () => {
-    const ctx = createDbContext();
-    ctx.query("stories", "ORDER BY score DESC LIMIT 500", 500, 120);
-
-    expect(logSpy).toHaveBeenCalledTimes(1);
-    const line = logSpy.mock.calls[0][0];
-    expect(line).toMatch(/^\[db-query\] stories/);
-    expect(line).toContain("rows=500");
-    expect(line).toContain("ms=120");
-  });
-
-  // Validates: HN-038
   it("l1CacheHit and legacy cacheHit both increment L1 counter", () => {
     const ctx = createDbContext();
     ctx.cacheHit();

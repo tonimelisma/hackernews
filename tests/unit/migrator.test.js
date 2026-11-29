@@ -72,11 +72,9 @@ describe("services/migrator", () => {
       expect(new Date(record.applied_at).getTime()).not.toBeNaN();
     });
 
-    // Regression: without query-planner statistics, the "Day" stories query
-    // scans idx_stories_score across the whole table (measured ~27s worst case
-    // on production). Migration 002 runs ANALYZE so sqlite_stat1 ships with the
-    // schema and the planner can pick idx_stories_time for selective windows.
-    // Validates: HN-007, HN-032
+    // Migration 002 still ships query-planner statistics with the schema; the
+    // queries whose plan matters force their index (HN-007).
+    // Validates: HN-035
     it("generates query-planner statistics via migration 002 (sqlite_stat1)", () => {
       runMigrations(db);
       const statTable = db.prepare(
@@ -87,36 +85,46 @@ describe("services/migrator", () => {
       expect(applied.name).toBe("002-analyze-statistics");
     });
 
-    // Regression: with skewed data (selective recent window across many rows),
-    // ANALYZE must let the planner switch the "Day" query to idx_stories_time
-    // instead of a full idx_stories_score scan.
-    // Validates: HN-007
-    it("lets the planner use idx_stories_time for the Day query after ANALYZE", () => {
+    // Validates: HN-035
+    it("logs how long each migration took", () => {
       runMigrations(db);
-      const now = Date.now();
-      const ins = db.prepare(
-        `INSERT INTO stories (id, score, time, updated) VALUES (?, ?, ?, ?)`
-      );
-      const seed = db.transaction(() => {
-        // 8000 old, high-score rows + 200 recent, lower-score rows: the planner
-        // should prefer filtering by time over scanning the whole score index.
-        for (let i = 1; i <= 8000; i++) {
-          ins.run(i, 1000 + i, now - (60 + i) * 24 * 60 * 60 * 1000, now);
-        }
-        for (let i = 8001; i <= 8200; i++) {
-          ins.run(i, i % 500, now - 3 * 60 * 60 * 1000, now);
-        }
-      });
-      seed();
-      db.exec("ANALYZE");
+      const lines = console.log.mock.calls.map((c) => c[0]);
+      expect(lines).toContainEqual(expect.stringMatching(/^Migration 004-story-time-score-index applied in \d+ ms$/));
+    });
+  });
 
-      const threshold = now - 24 * 60 * 60 * 1000;
-      const plan = db.prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT id, by, descendants, score, time, title, url FROM stories
-         WHERE time > ? ORDER BY score DESC LIMIT 500`
-      ).all(threshold).map(r => r.detail).join(" | ");
-      expect(plan).toMatch(/idx_stories_time/);
+  // Migration 004 replaces idx_stories_time and idx_stories_time_updated with one
+  // (time, score, updated) index that answers the time-window story query and the
+  // worker's staleness query without reading story rows.
+  describe("migration 004 (time, score, updated index)", () => {
+    const latestVersion = () => db.prepare("SELECT max(version) v FROM schema_migrations").get().v;
+    const storyIndexes = () => db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'stories' AND name LIKE 'idx_%' ORDER BY name"
+    ).all().map((r) => r.name);
+
+    // Validates: HN-007
+    it("leaves stories with exactly the score index and the (time, score, updated) index", () => {
+      runMigrations(db);
+      expect(storyIndexes()).toEqual(["idx_stories_score", "idx_stories_time_score_updated"]);
+      const columns = db.prepare("PRAGMA index_info(idx_stories_time_score_updated)").all().map((c) => c.name);
+      expect(columns).toEqual(["time", "score", "updated"]);
+    });
+
+    // Validates: HN-035
+    it("keeps every story", () => {
+      runMigrations(db);
+      while (latestVersion() > 3) rollbackMigration(db);
+      const ins = db.prepare("INSERT INTO stories (id, score, time, updated) VALUES (?, ?, ?, ?)");
+      for (let id = 1; id <= 100; id++) ins.run(id, id, id * 1000, id * 2000);
+      runMigrations(db);
+      expect(db.prepare("SELECT count(*) c FROM stories INDEXED BY idx_stories_time_score_updated WHERE time > 0").get().c).toBe(100);
+    });
+
+    // Validates: HN-036
+    it("rolls back to the two indexes it replaced", () => {
+      runMigrations(db);
+      while (latestVersion() > 3) rollbackMigration(db);
+      expect(storyIndexes()).toEqual(["idx_stories_score", "idx_stories_time", "idx_stories_time_updated"]);
     });
   });
 

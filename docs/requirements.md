@@ -20,8 +20,10 @@ lives in GitHub issues. `script/process-check` enforces the format.
   [verified]
 - **HN-006** When Year or All is requested, the server shall return the top-scoring stories of the
   whole window, even when the window holds more stories than the limit. [verified]
-- **HN-007** The story query shall use the time index for Day, Week and Month and the score index
-  for Year and All ([ADR 0005](adr/0005-query-planner-statistics-and-index-hints.md)). [verified]
+- **HN-007** The story query shall choose the page for Day, Week and Month from the
+  `(time, score, updated)` index alone and read only the rows it returns, and shall walk the score
+  index for Year and All; the worker's staleness query shall read only the `(time, score, updated)`
+  index ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). [verified]
 - **HN-008** Each story returned shall carry its id, author, title, URL (absent for self-posts),
   score, comment count and time as a date. [verified]
 - **HN-009** If handling a request throws, then the server shall respond 500 with an error message
@@ -84,7 +86,10 @@ lives in GitHub issues. `script/process-check` enforces the format.
 - **HN-031** When a sync cycle runs, the worker shall refresh the scores of stories from the last
   28 days not updated in 48 hours, the last 7 days not updated in 6 hours, and the last 24 hours
   not updated in 1 hour, at most 500 per tier. [verified]
-- **HN-032** When a sync cycle ends, the worker shall run `ANALYZE`. [verified]
+- **HN-080** When a refreshed story's score, comment count and comment IDs are unchanged, the
+  worker shall only update its refresh time. [verified]
+- **HN-032** The worker shall run neither `ANALYZE` nor `VACUUM`
+  ([ADR 0011](adr/0011-read-budget-forced-covering-plans.md)). [verified]
 - **HN-033** If the Hacker News API fails, then the client shall return no IDs or items instead of
   throwing. [verified]
 - **HN-034** While the server runs and `DISABLE_WORKER` is not `true`, it shall run a sync cycle at
@@ -94,13 +99,35 @@ lives in GitHub issues. `script/process-check` enforces the format.
 ## Database
 
 - **HN-035** When the database is first used, the server shall apply pending migrations in order,
-  each in a transaction, and record each in `schema_migrations`. [verified]
+  each in a transaction, and record each in `schema_migrations`,
+  logging how long each took. [verified]
 - **HN-036** When a migration is rolled back, the migrator shall run its `down` step and remove its
   record. [verified]
 - **HN-037** When migration 003 runs, it shall keep existing users, with no password and token
   version 0, and their hidden history. [verified]
 - **HN-038** The server shall log one `[db]` line per request with per-table reads, writes and
-  cache counts, and `[db-query]` lines with each query's rows and time. [verified]
+  cache counts. [verified]
+- **HN-079** When the server opens the database, it shall set WAL mode, `synchronous=NORMAL`, a
+  16 MiB page cache, no memory mapping and in-memory temporary storage, and log the database's
+  size and free pages once. [verified]
+
+## Health and instrumentation
+
+- **HN-074** When a client requests `GET /healthz`, the server shall respond 200 `{"status":"ok"}`
+  while its database connection is open and 503 otherwise, without running a database statement.
+  [verified]
+- **HN-075** While the server runs, it shall log one `[resources]` line a minute with the disk
+  bytes read and written, user and system CPU, major page faults and slow statements of that
+  minute, and its memory with the change since the last line. [verified]
+- **HN-076** While the server runs, it shall log an `[http]` line for each minute with `/api`
+  requests, giving their count, p50, p95 and maximum response time, overall and per route.
+  [verified]
+- **HN-077** If a database statement takes longer than 200 ms, then the server shall log it with
+  its time, row count and query plan, at most once a minute per statement and five lines a minute,
+  counting the lines left out. [verified]
+- **HN-078** When a sync cycle ends, the worker shall log one `[job]` line with the IDs fetched,
+  stories missing and added, stale stories per tier, stories fetched, changed and unchanged, rows
+  read and written, wall time, disk bytes read and written, and CPU time. [verified]
 
 ## Web page
 
@@ -146,10 +173,10 @@ lives in GitHub issues. `script/process-check` enforces the format.
   pinned by digest, containing the runtime code, migrations and the account CLI but not the
   development scripts. [verified]
 - **HN-064** `docker-compose.yml` shall run the published image as uid 1000 with no capabilities,
-  a health check timeout of at least 10 s and capped logs. [verified]
+  a health check of `/healthz` with a timeout of at least 10 s, and capped logs. [verified]
 - **HN-065** When the image runs under the runtime contract (uid 1000, no capabilities,
-  read-only root, fresh `/data` volume), it shall answer the health check, own its database, apply
-  every migration, run the account CLI, and exit 0 on SIGTERM. [verified]
+  read-only root, fresh `/data` volume), it shall answer `/healthz` and the stories API, own its
+  database, apply every migration, run the account CLI, and exit 0 on SIGTERM. [verified]
 
 ## Development
 

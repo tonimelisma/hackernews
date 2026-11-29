@@ -39,8 +39,9 @@ signed multi-arch container image (`ghcr.io/tonimelisma/hackernews`). Architectu
 - Schema changes are new numbered migrations applied on startup; the image carries `migrations/`.
   ([ADR 0006](docs/adr/0006-versioned-migrations-on-startup.md))
 - Hidden stories live on the server only. ([ADR 0007](docs/adr/0007-hidden-stories-server-side.md))
-- Story queries keep their forced index per timespan and fresh `ANALYZE` statistics.
-  ([ADR 0005](docs/adr/0005-query-planner-statistics-and-index-hints.md))
+- Story and worker queries force their index and are answered from covering indexes where they
+  filter by time; nothing runs `ANALYZE` or `VACUUM` on a timer; health checks use `/healthz`,
+  which runs no statement. ([ADR 0011](docs/adr/0011-read-budget-forced-covering-plans.md))
 - $0 running cost; the app fits a 1 GB, 0.25 vCPU machine on a slow disk. Fix performance by
   doing less work. ([ADR 0008](docs/adr/0008-zero-budget-small-machine.md))
 - One Node major in `.node-version`, CI and the Dockerfile. ([ADR 0010](docs/adr/0010-one-node-major.md))

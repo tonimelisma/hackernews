@@ -20,6 +20,15 @@ Protected endpoints return `401` if no valid cookie is present.
 
 ## Endpoints
 
+### GET /healthz (outside `/api/v1`)
+
+For health checks and uptime checks. **Response:** `200 OK` `{"status":"ok"}` while the process
+runs and its database connection is open, `503` `{"status":"database closed"}` otherwise (during
+shutdown). No database statement runs, so it costs no disk read and answers in about a
+millisecond however busy the disk is. `Cache-Control: no-store`; not written to the request log.
+
+---
+
 ### GET /stories
 
 Fetch stories sorted by score descending.

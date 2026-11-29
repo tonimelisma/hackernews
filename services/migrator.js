@@ -34,13 +34,14 @@ const runMigrations = (db) => {
 
   for (const migration of migrations) {
     if (!applied.has(migration.version)) {
+      const start = performance.now();
       db.transaction(() => {
         migration.up(db);
         db.prepare(
           "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
         ).run(migration.version, migration.name, new Date().toISOString());
       })();
-      console.log(`Migration ${migration.name} applied`);
+      console.log(`Migration ${migration.name} applied in ${Math.round(performance.now() - start)} ms`);
     }
   }
 };

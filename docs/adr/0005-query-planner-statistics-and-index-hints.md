@@ -1,6 +1,6 @@
 # 0005. Query-planner statistics plus a forced index per timespan
 
-- Status: accepted
+- Status: superseded by [0011](0011-read-budget-forced-covering-plans.md)
 - Date: 2026-11-27 (recorded; measured on a database of about 152,000 stories)
 
 ## Context and problem

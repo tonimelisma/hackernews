@@ -14,7 +14,8 @@ IMAGE=${1:?usage: scripts/image-smoke.sh <image>}
 NAME=hn-smoke-$$
 VOLUME=hn-smoke-$$
 PORT=${SMOKE_PORT:-3999}
-HEALTH="http://127.0.0.1:$PORT/api/v1/stories?timespan=Day&limit=1"
+HEALTH="http://127.0.0.1:$PORT/healthz"
+STORIES="http://127.0.0.1:$PORT/api/v1/stories?timespan=Day&limit=1"
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
@@ -50,6 +51,10 @@ for _ in $(seq 1 60); do
 done
 [[ $code == 200 ]] || fail "health check returned $code"
 echo "[smoke] health: 200"
+
+code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' "$STORIES" || true)
+[[ $code == 200 ]] || fail "stories API returned $code"
+echo "[smoke] stories API: 200"
 
 owner=$(docker exec "$NAME" stat -c %u /data/hackernews.db) || fail "no database in /data"
 [[ $owner == 1000 ]] || fail "/data/hackernews.db owned by uid $owner, not 1000"
