@@ -185,6 +185,11 @@ lives in GitHub issues. `script/process-check` enforces the format.
 - **HN-065** When the image runs under the runtime contract (uid 1000, no capabilities,
   read-only root, fresh `/data` volume), it shall answer `/healthz` and the stories API, own its
   database, apply every migration, run the account CLI, and exit 0 on SIGTERM. [verified]
+- **HN-084** When CI runs on a pull request or a push whose exact tree already passed `CI gate` in
+  this repository, it shall skip the backend and frontend test jobs, and on a pull request the
+  image jobs too; on a push to the default branch it shall still build, push, check and sign the
+  image; a scheduled run shall skip nothing
+  ([ADR 0012](adr/0012-ci-tests-each-tree-once.md)). [verified]
 
 ## Development
 

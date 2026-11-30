@@ -16,20 +16,27 @@ HackerNews aggregator with a single Node.js process and a SQLite database, shipp
 
 ## Release & Runtime Contract
 
-This repo knows nothing about where the app runs. A release is a signed, multi-arch image that CI publishes on every green `main` commit; hosts pull it however they like. Tags, signature verification, provenance and the runtime contract (uid 1000, read-only root, writes only to `/data` and `/tmp`, port 3000, health check, env, admin CLI, backup) are in [release.md](release.md).
+CI never deploys and reaches nothing but the registry. A release is a signed, multi-arch image that CI publishes on every green `main` commit; hosts pull it however they like (production is documented in a private repository, [ADR 0013](adr/0013-production-documented-in-private-ops-repo.md)). Tags, signature verification, provenance and the runtime contract (uid 1000, read-only root, writes only to `/data` and `/tmp`, port 3000, health check, env, admin CLI, backup) are in [release.md](release.md).
 
 ```
 ci.yml flow:
+  tested (script/ci-tested-tree: did this exact tree already pass CI gate?)
   workflows (actionlint)
-  backend-tests (lint + jest + npm audit --omit=dev)
-  frontend-tests (vitest + build + npm audit)
-       ↓ all pass
+  backend-tests (lint + jest + npm audit --omit=dev)     skipped for a tested tree
+  frontend-tests (vitest + build + npm audit)            skipped for a tested tree
+       ↓ all pass or skipped
   image ×2 (linux/amd64 on ubuntu-24.04, linux/arm64 on ubuntu-24.04-arm):
         PR:     build → scripts/image-smoke.sh
         main:   build → push by digest (+ provenance, SBOM) → pull → scripts/image-smoke.sh
+        skipped on a PR whose tree already passed; never skipped on a main push
        ↓ both pass (main only)
   release: index of both digests → tags :<sha> and :latest → cosign sign (keyless) → cosign verify
+  CI gate: every job passed or skipped → uploads ci-passed-<tree>, the proof `tested` looks for
 ```
+
+Each tree is tested once ([ADR 0012](adr/0012-ci-tests-each-tree-once.md)): a description edit, a
+re-run or the push of a squash merge whose tree the PR tested skips the test jobs. The weekly run
+skips nothing.
 
 ### Local Docker Testing
 
@@ -285,8 +292,9 @@ The frontend uses relative URLs (`/api/v1/`) for all API calls. In development, 
   `[db]` lines from `util/dbLogger.js`; `[login] requestId=… outcome=…` lines without usernames,
   passwords or tokens; the observability lines below. `tests/setup.js` silences the console in
   tests.
-- **Release** ([ADR 0002](adr/0002-signed-image-release-at-arms-length.md)): the repository knows
-  nothing about any host. The signing identity is `ci.yml` on `refs/heads/main`; changing the
+- **Release** ([ADR 0002](adr/0002-signed-image-release-at-arms-length.md)): CI deploys nothing
+  and holds no host credentials; this repository holds no host facts
+  ([ADR 0013](adr/0013-production-documented-in-private-ops-repo.md)). The signing identity is `ci.yml` on `refs/heads/main`; changing the
   workflow path or the branch name is coordinated with every host that verifies it.
 - **Footprint** ([ADR 0008](adr/0008-zero-budget-small-machine.md)): $0 running cost, sized for a
   1 GB, 0.25 vCPU machine on a slow disk.

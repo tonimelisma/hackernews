@@ -1,6 +1,8 @@
 # 0002. A release is a signed image; the runtime contract is the only interface
 
-- Status: accepted
+- Status: accepted; the docs' stance that this repository knows nothing about its host is
+  superseded by [ADR 0013](0013-production-documented-in-private-ops-repo.md), which names the
+  private repository documenting production. The CI limits and signing identity below stand.
 - Date: 2026-11-27 (recorded; in force since the release workflow was rebuilt)
 
 ## Context and problem

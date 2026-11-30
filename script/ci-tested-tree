@@ -1,0 +1,83 @@
+#!/bin/sh
+# Whether this CI run may skip the slow jobs because the exact tree it would test already passed
+# `CI gate` in an earlier run of this repository. The same tree means the same code against the
+# same base, so testing it again proves nothing new. It covers a PR whose description was edited,
+# a re-run, and the push to main of a squash merge whose PR was tested against the current main.
+#
+#   script/ci-tested-tree <event>    prints `tree=<sha>` and `tested=true|false` (for GITHUB_OUTPUT)
+#   script/ci-tested-tree self-test
+#
+# The tree is the checkout's HEAD tree, so run it in a checkout made exactly like the slow jobs'
+# (on a pull request that is GitHub's merge commit, which changes when the base moves). The proof
+# is the artifact `ci-passed-<tree>` that the gate uploads after every job passed; it must be
+# unexpired and come from a run of this repository, not a fork. Scheduled and manual runs never
+# skip: they exist to catch rot in an unchanged tree. Anything missing prints `tested=false` and
+# every job runs. Needs git, gh (GH_TOKEN with actions: read) and GITHUB_REPOSITORY.
+set -eu
+
+# The decision, from the facts read: pure, so self-test holds every case.
+#   decide <event> <tree> <proof: a run id, or empty>
+decide() {
+  event=$1 tree=$2 proof=$3
+  case $event in
+    schedule | workflow_dispatch)
+      echo "op=ci.tested result=false reason=alwaysRuns event=$event" >&2
+      echo tested=false
+      return ;;
+  esac
+  if [ -z "$tree" ]; then
+    echo "op=ci.tested result=false reason=noTree event=$event" >&2
+    echo tested=false
+  elif [ -z "$proof" ]; then
+    echo "op=ci.tested result=false reason=treeNotTested event=$event tree=$tree" >&2
+    echo tested=false
+  else
+    echo "op=ci.tested result=true event=$event tree=$tree passedInRun=$proof" >&2
+    echo tested=true
+  fi
+}
+
+self_test() {
+  fails=0
+  expect() {
+    got=$(decide "$2" "$3" "$4" 2>/dev/null)
+    if [ "$got" != "$5" ]; then
+      echo "FAIL: $1: got '$got', expected '$5'" >&2
+      fails=$((fails + 1))
+    fi
+  }
+  expect prEdited pull_request t1 123 tested=true
+  expect pushTested push t1 123 tested=true
+  expect pushUntested push t1 "" tested=false
+  expect prNew pull_request t1 "" tested=false
+  expect schedule schedule t1 123 tested=false
+  expect dispatch workflow_dispatch t1 123 tested=false
+  expect noTree push "" 123 tested=false
+  if [ "$fails" -gt 0 ]; then
+    echo "op=ci.tested phase=selfTest outcome=failed failures=$fails" >&2
+    exit 1
+  fi
+  echo "op=ci.tested phase=selfTest outcome=pass cases=7"
+}
+
+if [ "${1:-}" = self-test ]; then
+  self_test
+  exit 0
+fi
+[ $# -eq 1 ] || { echo "usage: script/ci-tested-tree <event> | self-test" >&2; exit 2; }
+event=$1
+repo=${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY to owner/name}
+tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)
+proof=""
+case $event in
+  schedule | workflow_dispatch) ;;
+  *)
+    if [ -n "$tree" ]; then
+      proof=$(gh api "repos/$repo/actions/artifacts?name=ci-passed-$tree&per_page=20" --jq '
+        [.artifacts[] | select(.expired | not)
+          | select(.workflow_run.head_repository_id == .workflow_run.repository_id)]
+        | first | .workflow_run.id // ""')
+    fi ;;
+esac
+echo "tree=$tree"
+decide "$event" "$tree" "$proof"
