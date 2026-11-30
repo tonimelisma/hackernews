@@ -1,7 +1,6 @@
 # Releases and Runtime Contract
 
-This repo produces one thing: a container image. It does not know or care
-where the image runs. Nothing here deploys, holds deployment credentials, or
+This repo produces one thing: a container image. Nothing here deploys, holds deployment credentials, or
 reaches any machine; hosts pull releases on their own schedule, in whatever
 way they choose. `tests/unit/compose.test.js` keeps it that way: it fails if
 any workflow gains ssh/scp, a dispatch trigger, a secret other than

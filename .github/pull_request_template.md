@@ -9,8 +9,9 @@ of scope. For a fix: the symptom and how it was reproduced. -->
 
 ## Verification
 
-<!-- The verify command and its result; the regression test and its red output before the fix;
-anything not verified and why. -->
+<!-- The tests run locally (the regression test's red output before the fix, then green); the
+`CI gate` run on the final commit; anything not verified and why. The full suite runs in CI
+only. -->
 
 ## Requirements and docs
 

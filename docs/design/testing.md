@@ -2,6 +2,10 @@
 
 ## Running Tests
 
+CI runs both full suites once per tree ([ADR 0012](../adr/0012-ci-tests-each-tree-once.md)).
+Locally, run only the tests you wrote or touched (one file, or `-t "name"`); reproduce a CI
+failure with only the failing test.
+
 ```bash
 # Backend tests only (from repo root — no credentials or network needed)
 npm test
@@ -28,14 +32,15 @@ npm test && cd hackernews-frontend && npm test && cd ..
 | `tests/unit/metrics.test.js` | Unit | 5 | `[resources]` line from injected `resourceUsage`/`memoryUsage` (512-byte blocks, µs CPU, deltas), slow-query count per window; `[http]` p50/p95/max per route, bounded samples, unmatched paths grouped as `404` |
 | `tests/unit/migrator.test.js` | Unit | 21 | ensureMigrationsTable, runMigrations (order, skip, auto-create, tables, timestamps, duration logged), migration 002 sqlite_stat1, migration 003 adds password columns while preserving existing users/hidden and rolls back cleanly, migration 004 leaves exactly the score and `(time, score, updated)` indexes, keeps stories, rolls back; migration 005 drops `kids`, keeps every story's other values, rolls back to an empty column; rollback, status |
 | `tests/unit/dockerfile.test.js` | Unit | 6 | Every base image pinned by digest; runtime image copies migrations/ (migration system) and scripts/users.js (account admin CLI) but not all of scripts/ (dev tooling), plus bin/routes/services/util; `/data` belongs to `node` and the image runs as `USER node` |
-| `tests/unit/compose.test.js` | Unit | 12 | Local compose runs the published image under the runtime contract (no build, uid 1000, no capabilities, health check of `/healthz` in both compose files and the smoke test, timeout ≥ 10 s, capped logs); CI builds amd64 + arm64 natively, smoke-tests every image before release, tags `:<sha>` + `:latest` with provenance + SBOM, signs and verifies with cosign, publishes only from main; no workflow uses ssh/scp, dispatch triggers, secrets beyond `GITHUB_TOKEN`, or actions outside `actions/` `docker/` `sigstore/`; `id-token` only in `release`; every action SHA-pinned |
+| `tests/unit/compose.test.js` | Unit | 13 | Local compose runs the published image under the runtime contract (no build, uid 1000, no capabilities, health check of `/healthz` in both compose files and the smoke test, timeout ≥ 10 s, capped logs); CI builds amd64 + arm64 natively, smoke-tests every image before release, tags `:<sha>` + `:latest` with provenance + SBOM, signs and verifies with cosign, publishes only from main; no workflow uses ssh/scp, dispatch triggers, secrets beyond `GITHUB_TOKEN`, or actions outside `actions/` `docker/` `sigstore/`; `id-token` only in `release`; every action SHA-pinned; an already-tested tree skips the test jobs but a main push still builds, checks and signs its image |
+| `tests/unit/ciTestedTree.test.js` | Unit | 1 | Runs `tests/ci_tested_tree_test.sh`: `script/ci-tested-tree` skips a tree with a `ci-passed-<tree>` artifact, runs an untested one, and never skips a scheduled run |
 | `tests/unit/cloudSetup.test.js` | Unit | 6 | Dependabot never proposes a Node major alone; `.claude/settings.json` runs `scripts/cloud-setup.sh` at SessionStart (timeout ≤ 600 s); the script is a silent no-op unless `CLAUDE_CODE_REMOTE=true`; `.node-version` matches CI and the Dockerfile; `seed-preview.js` refuses the real DB and seeds millisecond story times the Day query returns |
 | `tests/unit/auth.test.js` | Unit | 26 | scrypt hash format/default params, verify correct/wrong/tampered/malformed, per-hash salt, username and new-password validation |
 | `tests/integration/storyService.test.js` | Integration | 26 | storyService queries, upsertHidden never creates users, query caps, hiddenIds mutation guard, the plan of every timespan as `getStories` runs it (captured with `queryPlansDuring`), paging a time window with hidden stories |
 | `tests/integration/api.test.js` | Integration | 53 | Full HTTP request/response via supertest: local-password login (success, wrong password, unknown user, no-password user, 400 validation incl. old HN payload, no credential logging, per-IP rate limit), sessions (pre-migration cookie stays valid, cookie upgraded to `tv`, simultaneous sessions, revoke-sessions, deleted user), `/healthz` (200 with no statement run, 503 with the database closed), `/api` request timing |
 | `tests/integration/users.test.js` | Integration | 24 | userService, `auth.verifyCredentials`, and the `scripts/users.js` CLI (`list`, `add`, `set-password` keeps sessions + history, `revoke-sessions`, validation and usage errors) via its exported `run()` |
 | `tests/integration/worker.test.js` | Integration | 17 | syncOnce() direct tests, compound staleness queries, batch limits, no ANALYZE or VACUUM, the staleness plan reads only the covering index, the `[job]` line, `startWorker()` (start and interval, no overlap, recovery after a throw, stop), utility functions, empty getAllStoryIds |
-| **Total** | | **240** | |
+| **Total** | | **242** | |
 
 ### Frontend (Vitest + React Testing Library)
 
@@ -177,7 +182,7 @@ CI uploads coverage artifacts (14-day retention) via `actions/upload-artifact` (
 | `api.test.js` | "returns 401 for an existing user who has no password yet" | Password-less pre-migration rows must not be loggable-into |
 | `dockerfile.test.js` | "copies the account admin CLI into the runtime image" | Admin CLI missing from runtime image (same class of bug as the migrations/ COPY) |
 | `compose.test.js` | "runs the CI-built image from GHCR instead of building" | A build on the running machine saturated its disk (2026-09-29); images are built in CI only |
-| `compose.test.js` | "never deploys to or reaches into anything but the registry" / "checks every image against the runtime contract before it can be released" | The repo publishes a signed image at arm's length and knows nothing about where it runs (2026-11-23) |
+| `compose.test.js` | "never deploys to or reaches into anything but the registry" / "checks every image against the runtime contract before it can be released" | The repo publishes a signed image at arm's length; CI never reaches a host |
 | `dockerfile.test.js` | "pins every base image by digest" | Clean builds: the same commit rebuilds on the same base |
 | `dockerfile.test.js` | "gives /data to the node user and runs as node" | Fresh volume root-owned: app crashed as uid 1000 with `SQLITE_READONLY_DIRECTORY` (2026-11-21) |
 | `compose.test.js` | "gives the health check at least 10 s before timing out" | Healthy app marked unhealthy: 3 × 5 s timeouts under disk contention (2026-09-29) |

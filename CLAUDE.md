@@ -29,16 +29,19 @@ signed multi-arch container image (`ghcr.io/tonimelisma/hackernews`). Architectu
 
 ## Product invariants
 
-- This repository knows nothing about any host: no hostnames, machines, cloud projects,
-  deployment tooling or credentials. CI publishes a signed image and reaches nothing but the
-  registry; no workflow deploys, uses ssh/scp or dispatch triggers, or uses a secret other than
-  `GITHUB_TOKEN`. ([ADR 0002](docs/adr/0002-signed-image-release-at-arms-length.md))
+- CI publishes a signed image and reaches nothing but the registry; no workflow deploys, uses
+  ssh/scp or dispatch triggers, or uses a secret other than `GITHUB_TOKEN`.
+  ([ADR 0002](docs/adr/0002-signed-image-release-at-arms-length.md))
+- No host facts in this repository: production is documented in a private repository (see
+  Production). ([ADR 0013](docs/adr/0013-production-documented-in-private-ops-repo.md))
 - The signing identity (`.github/workflows/ci.yml` on `refs/heads/main`) and the `:latest` tag
   are what hosts verify and pull. Never change the workflow path or branch without updating every
   verifying host's policy to accept both during the switch.
   ([ADR 0002](docs/adr/0002-signed-image-release-at-arms-length.md))
 - Images are built and checked against the runtime contract in CI only, never on a host.
   ([ADR 0002](docs/adr/0002-signed-image-release-at-arms-length.md))
+- Every push to main builds, pushes, checks and signs its image, even when its tree already
+  passed and the test jobs skip. ([ADR 0012](docs/adr/0012-ci-tests-each-tree-once.md))
 - Accounts are local and created only by `scripts/users.js`; login never creates users; a session
   needs its user row and a matching token version, and a token without a version counts as 0 so
   older cookies stay valid. ([ADR 0003](docs/adr/0003-local-password-accounts.md))
@@ -98,7 +101,7 @@ Node 24 (`.node-version`). In a cloud session the SessionStart hook (`scripts/cl
 installs it and both packages; anywhere else run `npm ci` here and in `hackernews-frontend/`.
 
 ```sh
-script/verify                                   # everything CI checks but the image; before every push
+script/verify                                   # everything CI checks but the image (CI runs it; see Increment lifecycle)
 npm run lint                                    # backend lint (frontend: cd hackernews-frontend && npm run lint)
 npm test                                        # backend tests (frontend: cd hackernews-frontend && npm test)
 npm test -- -t "name of the test"               # one backend test (frontend: npx vitest run -t "...")
@@ -138,7 +141,10 @@ credentials or secrets; preview generates a random `SECRET`.
 2. **Ready**: write the Definition of Ready in the PR body: the problem, requirement IDs or
    issue, acceptance criteria, what is out of scope.
 3. **Test first**, then implement with the instrumentation flywheel.
-4. **Verify** with the one verify command; it must be green before pushing.
+4. **Verify in CI, once.** Locally run only the tests you wrote or touched (red, then green) and
+   the seconds-long checks (format, lint). Never run the full suite or `script/verify` locally as
+   a pre-push gate: push, open the PR and let CI run it; do the docs while it runs. Reproduce a CI
+   failure locally with only the failing test.
 5. **Docs** (requirements, architecture, ADRs, lessons, this file) in the same PR.
 6. **Land**: PR, wait for `CI gate`, squash-merge, which releases (see Git, CI and PRs).
 7. **Report**: after the merge, one PR comment with the Definition of Done checklist and the final
@@ -157,10 +163,18 @@ of merged PRs. That information belongs in the PR and its comments.
   the body, and that a PR titled `fix...` changes a test.
 - `CI gate` is the one required check: a job that needs every other job. Wait for it
   (`script/stage pre-merge <PR>`), and fix every failure; never bypass it. Editing the PR body
-  re-runs CI (the `edited` trigger), so run `pre-merge` after the last edit, then merge at once.
-- Squash-merge as soon as `CI gate` is green, without asking: in a cloud session with
+  re-runs CI (the `edited` trigger), but the tree already passed: only `tested`, `workflows`,
+  `process` (which checks the body) and the gate run, and the new `CI gate` is green in about a
+  minute. Run `pre-merge` after the last edit, then merge at once.
+- Squash-merge as soon as `CI gate` is green, without asking, in every session with
   `gh api -X PUT repos/<owner>/<repo>/pulls/<N>/merge -f merge_method=squash -f sha=<head sha>`
-  (`script/stage post-merge <PR>` does this); locally with `gh pr merge --auto --squash`.
+  (`script/stage post-merge <PR>` does this). Never `gh pr merge`: it uses GraphQL, which cloud
+  sessions can't reach. A PR need not be up to date with main: the push to main tests the merged
+  tree again unless it is exactly the tree the PR tested (`script/ci-tested-tree`), and a
+  release ships only a main commit whose `CI gate` passed. A red main is fixed before new work.
+- CI never tests the same tree twice: the test jobs skip when `script/ci-tested-tree` finds the
+  tree already passed (a description edit, a re-run, an up-to-date merge); the weekly run always
+  runs everything. The image jobs skip with them on a PR, never on a push to main.
 - Merging to main releases; nobody tags or publishes by hand.
 - The cloud sessions' GitHub proxy refuses tag pushes, branch deletion and GraphQL: use the REST
   API (`gh api`), and leave branch deletion to GitHub's delete-on-merge and the branch-cleanup
@@ -174,11 +188,24 @@ of merged PRs. That information belongs in the PR and its comments.
   back and runs `scripts/image-smoke.sh`; then `release` tags one index `:<sha>` and `:latest`,
   signs it with cosign keyless and verifies the signature. Releases are identified by commit SHA,
   so there is no version number or series to bump. PRs and the weekly scheduled run build and
-  check both images but publish nothing.
-- CI (`.github/workflows/ci.yml`): `workflows` (actionlint), `backend-tests`, `frontend-tests`,
-  `image`, `release`, `process` (`script/process-check`, and `script/pr-check` on PRs) and
-  `CI gate`; weekly on main (Wednesday 05:37 UTC). No manual or dispatch triggers (forbidden by
-  ADR 0002). Branch cleanup: `.github/workflows/branch-cleanup.yml`.
+  check both images but publish nothing; a PR whose tree already passed skips them.
+- CI (`.github/workflows/ci.yml`): `tested` (`script/ci-tested-tree`), `workflows` (actionlint),
+  `backend-tests`, `frontend-tests`, `image`, `release`, `process` (`script/process-check`, and
+  `script/pr-check` on PRs) and `CI gate`, which uploads `ci-passed-<tree>` when every job passed;
+  weekly on main (Wednesday 05:37 UTC). A new push to a PR cancels its running checks. No manual
+  or dispatch triggers (forbidden by ADR 0002). Branch cleanup:
+  `.github/workflows/branch-cleanup.yml`.
+
+## Production
+
+Production runs on a server documented in the private repository `tonimelisma/pilvi`. To
+investigate production (logs, health, resources, the updater's view of a deploy), attach that
+repository to the session, use the `pilvi` cloud environment, and sign in as its `SYSTEM.md` →
+Access says (gcloud through IAP as `vps-admin`, with the hourly mint the owner approves). Do that
+yourself before guessing about production or asking a pilvi session. Changes to the server go
+through pilvi's files and apply scripts (you may make them, with the pilvi repo attached). Never
+copy host facts (addresses, hostnames, units, paths, project or account names beyond the repo
+name) or log contents into this public repository, its issues, PRs or commits.
 
 ## Privacy review
 
@@ -195,7 +222,8 @@ An increment is done when every line holds; the final report marks each ✅ or �
 - [ ] Start stage clean: main CI, the last scheduled run and recent review comments were green or
       fixed first.
 - [ ] Tests first; the regression test's red output before the fix is quoted.
-- [ ] The verify command is green, and CI is green on the final commit.
+- [ ] The new and changed tests ran red, then green, locally; `CI gate` is green on the final
+      commit.
 - [ ] Traceability and doc checks (`script/process-check`, `script/pr-check`) are green.
 - [ ] Docs and CLAUDE.md are updated in the same PR.
 - [ ] Instrumentation reviewed on touched paths: what was added, what removed, or why it is

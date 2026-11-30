@@ -102,6 +102,23 @@ describe("CI workflows (release at arm's length)", () => {
     expect(job("image")).toMatch(/PUBLISH: \$\{\{ github\.ref == 'refs\/heads\/main' && github\.event_name == 'push' \}\}/);
   });
 
+  // A tree that already passed `CI gate` skips the test jobs, but a push to main still builds,
+  // pushes, checks and signs its image: hosts verify that signature on every release.
+  // Validates: HN-084
+  it("skips the tests for an already-tested tree but still releases every main push", () => {
+    expect(job("tested")).toMatch(/run: script\/ci-tested-tree "\$EVENT_NAME"/);
+    for (const name of ["backend-tests", "frontend-tests"]) {
+      expect(job(name)).toMatch(/needs: \[tested\]/);
+      expect(job(name)).toMatch(/if: \$\{\{ needs\.tested\.outputs\.tested != 'true' \}\}/);
+    }
+    expect(job("image")).toMatch(
+      /if: \$\{\{ !cancelled\(\) && !failure\(\) && \(needs\.tested\.outputs\.tested != 'true' \|\| \(github\.ref == 'refs\/heads\/main' && github\.event_name == 'push'\)\) \}\}/
+    );
+    expect(job("release")).toMatch(/&& !cancelled\(\) && !failure\(\) && needs\.image\.result == 'success'/);
+    expect(job("gate")).toMatch(/needs: \[tested, /);
+    expect(job("gate")).toMatch(/name: ci-passed-\$\{\{ needs\.tested\.outputs\.tree \}\}/);
+  });
+
   // Validates: HN-062
   it("never deploys to or reaches into anything but the registry", () => {
     for (const file of files) {
