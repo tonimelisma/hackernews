@@ -16,7 +16,7 @@
     "users": "node scripts/users.js"
   },
   "dependencies": {
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "better-sqlite3": "^13.2.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
@@ -25,7 +25,7 @@
     "express": "~5.3.0",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "morgan": "~1.12.1"
   },
   "lint-staged": {
@@ -34,11 +34,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "husky": "^9.1.7",
     "jest": "^30.5.2",
-    "lint-staged": "^17.6.2",
+    "lint-staged": "^17.6.3",
     "nodemon": "^3.1.14",
     "supertest": "^7.3.2"
   },
