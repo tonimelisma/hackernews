@@ -198,14 +198,14 @@ of merged PRs. That information belongs in the PR and its comments.
 
 ## Production
 
-Production runs on a server documented in the private repository `tonimelisma/pilvi`. To
+Production runs on a server documented in the private repository `tonimelisma/sampo`. To
 investigate production (logs, health, resources, the updater's view of a deploy), attach that
-repository to the session, use the `pilvi` cloud environment, and sign in as its `SYSTEM.md` →
-Access says (gcloud through IAP as `vps-admin`, with the hourly mint the owner approves). Do that
-yourself before guessing about production or asking a pilvi session. Changes to the server go
-through pilvi's files and apply scripts (you may make them, with the pilvi repo attached). Never
-copy host facts (addresses, hostnames, units, paths, project or account names beyond the repo
-name) or log contents into this public repository, its issues, PRs or commits.
+repository to the session, use the `sampo` cloud environment, and sign in as its CLAUDE.md says
+(read-only, for an hour the owner approves). Do that yourself before guessing about
+production.
+Changes to the server go through that repository. Never copy host
+facts (addresses, hostnames, units, paths, project or account names beyond the repo name) or log
+contents into this public repository, its issues, PRs or commits.
 
 ## Privacy review
 
